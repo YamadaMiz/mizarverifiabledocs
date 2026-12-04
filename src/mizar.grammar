@@ -1,28 +1,36 @@
-@top Program { expression }
+@top Program { (expressionPart | EndKeyword)* }
 
 expression {
   expressionPart+
 }
 
+RegistrationBlock {
+  RegistrationKeyword expression? EndKeyword
+}
+
 DefinitionBlock {
-  "definition" expression "end"
+  DefinitionKeyword expression EndKeyword
 }
 
 Proof {
-  "proof" expression "end"
+  ProofKeyword expression EndKeyword
 }
 
 NowBlock {
-  "now" expression "end"
+  NowKeyword expression EndKeyword
 }
 
 HerebyBlock {
-  "hereby" expression "end"
+  HerebyKeyword expression EndKeyword
 }
 
 expressionPart {
+  SetAssignmentKeyword |
+  SetTypeKeyword |
+  word |
   KeywordControl |
   SupportFunction |
+  ArticleSectionKeyword |
   KeywordOther |
   EntityNameType |
   ReasoningPhrase |
@@ -30,26 +38,30 @@ expressionPart {
   OpenParen expression CloseParen |
   OpenBrace expression CloseBrace |
   OpenBracket expression CloseBracket |
+  RegistrationBlock |
   DefinitionBlock |
   Proof |
   NowBlock |
   HerebyBlock
 }
 
-@tokens {
-  KeywordControl {
+KeywordControl {
+  @specialize<word,
     "implies" |
     "holds" |
     "being" |
     "for" |
     "st" |
-    "ex " |
+    "ex" |
     "not" |
-    "&" |
+    "and" |
     "or" |
     "iff"
-  }
-  SupportFunction {
+  > | "&"
+}
+
+SupportFunction {
+  @specialize<word,
     "equalities" |
     "expansions" |
     "theorem" |
@@ -63,12 +75,31 @@ expressionPart {
     "notation" |
     "notations" |
     "constructors" |
-    "registration " |
     "registrations" |
     "requirements" |
     "schemes"
-  }
-  KeywordOther {
+  >
+}
+
+ArticleSectionKeyword { @specialize<word, "environ" | "begin"> }
+
+KeywordOther {
+  @specialize<word,
+    "according" |
+    "aggregate" |
+    "define" |
+    "exactly" |
+    "identify" |
+    "non" |
+    "prefix" |
+    "sch" |
+    "section" |
+    "selector" |
+    "the" |
+    "to" |
+    "when" |
+    "with" |
+    "wrt" |
     "irreflexivity" |
     "connectedness" |
     "compatibility" |
@@ -98,23 +129,20 @@ expressionPart {
     "thus" |
     "take" |
     "hence" |
-    "is " |
+    "is" |
     "let" |
-    "and" |
     "attr" |
     "as" |
-    "be " |
-    "begin" |
+    "be" |
     "cluster" |
     "coherence" |
     "def" |
     "deffunc" |
     "defpred" |
-    "environ" |
     "equals" |
     "existence" |
     "func" |
-    "if " |
+    "if" |
     "it" |
     "means" |
     "mode" |
@@ -131,14 +159,35 @@ expressionPart {
     "then" |
     "thesis" |
     "where"
-  }
-  EntityNameType {
-    // "proof"，"end"，"now"，"hereby" は削除
+  >
+}
+
+EntityNameType {
+  @specialize<word,
     "case" |
     "suppose"
-  }
+  >
+}
+
+RegistrationKeyword { @specialize<word, "registration"> }
+
+DefinitionKeyword { @specialize<word, "definition"> }
+
+EndKeyword { @specialize<word, "end"> }
+
+NowKeyword { @specialize<word, "now"> }
+
+HerebyKeyword { @specialize<word, "hereby"> }
+
+ProofKeyword { @specialize<word, "proof" | "@proof"> }
+
+ReasoningPhrase { @specialize<word, "by" | "from"> }
+
+@external tokens setKeyword from "./set-token.js" { SetAssignmentKeyword, SetTypeKeyword }
+
+@tokens {
+  word { "@"? $[a-zA-Z_] $[a-zA-Z_0-9']* }
   Comment { "::" ![\n]* }
-  ReasoningPhrase { ("by" | "from") ![^\n;]* }
 
   OpenParen { "(" }
   CloseParen { ")" }
@@ -149,11 +198,7 @@ expressionPart {
 
   @precedence {
     Comment,
-    ReasoningPhrase,
-    KeywordControl,
-    SupportFunction,
-    KeywordOther,
-    EntityNameType,
+    word,
     OpenParen,
     CloseParen,
     OpenBrace,

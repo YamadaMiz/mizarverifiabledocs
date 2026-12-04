@@ -103,44 +103,54 @@
 }
 
 /* 括弧の色 */
-.bracket-color-0 { color: dodgerblue; }
-.bracket-color-1 { color: darkmagenta; }
-.bracket-color-2 { color: darkgoldenrod; }
-.bracket-color-3 { color: darkturquoise; }
-.bracket-color-4 { color: sienna; }
+.mizarWrapper .bracket-color-0 { color: #087cf0; }
+.mizarWrapper .bracket-color-1 { color: #c15c0b; }
+.mizarWrapper .bracket-color-2 { color: #00897e; }
+.mizarWrapper .bracket-color-3 { color: #bb4499; }
+.mizarWrapper .bracket-color-4 { color: #a66c22; }
 
 /* 制御キーワード */
 .control-keyword {
-    color: darkmagenta;
+    color: #bb4499;
 }
 
 /* サポート関数 */
 .function-keyword {
-    color: sienna;
+    color: #c15c0b;
 }
 
 /* 一般的なキーワード */
 .general-keyword {
-    color: dodgerblue;
+    color: #00897e;
 }
 
 /* 型名やエンティティ名 */
+.mizarWrapper .mizar-section-keyword {
+    color: #579900;
+}
+
 .type-name {
-    color: darkturquoise;
+    color: #62902e;
 }
 
 /* メタ情報（推論句） */
 .meta-info {
-    color: darkgoldenrod;
+    color: #a66c22;
 }
 
 /* 行コメント */
 .line-comment {
-    color: darkcyan;
+    color: #64796f;
     font-style: italic;
 }
 
 /* 括弧の色 */
+.mizarWrapper .paren,
+.mizarWrapper .brace,
+.mizarWrapper .square-bracket {
+    font-weight: bold;
+}
+
 .paren {
     color: inherit; /* デフォルトの色を使用 */
 }
@@ -176,4 +186,15 @@
 @keyframes fadeIn {
     from { opacity: 0.3; }
     to { opacity: 1; }
+}
+
+.mizarWrapper .mizar-block-keyword { color: #087cf0; font-weight: bold; }
+
+.mizarWrapper .control-keyword,
+.mizarWrapper .function-keyword,
+.mizarWrapper .general-keyword,
+.mizarWrapper .mizar-section-keyword,
+.mizarWrapper .type-name,
+.mizarWrapper .meta-info {
+    font-weight: bold;
 }

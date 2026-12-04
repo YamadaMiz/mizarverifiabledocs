@@ -4,6 +4,10 @@ export const highlighting = styleTags({
     // トークン名と標準タグの対応付け
   KeywordControl: t.controlKeyword,              // 制御キーワード
   SupportFunction: t.function(t.keyword),        // 関数キーワード
+  "RegistrationKeyword DefinitionKeyword EndKeyword NowKeyword HerebyKeyword ProofKeyword": t.definitionKeyword,
+  SetAssignmentKeyword: t.keyword,
+  ArticleSectionKeyword: t.moduleKeyword,
+  SetTypeKeyword: t.typeName,
   KeywordOther: t.keyword,                        // 一般的なキーワード
   EntityNameType: t.typeName,                    // 型名やエンティティ名
   ReasoningPhrase: t.meta,                        // メタ情報（推論句）

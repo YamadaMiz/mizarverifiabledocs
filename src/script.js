@@ -36,6 +36,8 @@ const myKeymap = [
 const highlightStyle = HighlightStyle.define([
   { tag: t.controlKeyword, class: "control-keyword" },
   { tag: t.function(t.keyword), class: "function-keyword" },
+  { tag: t.definitionKeyword, class: "mizar-block-keyword" },
+  { tag: t.moduleKeyword, class: "mizar-section-keyword" },
   { tag: t.keyword, class: "general-keyword" },
   { tag: t.typeName, class: "type-name" },
   { tag: t.meta, class: "meta-info" },
