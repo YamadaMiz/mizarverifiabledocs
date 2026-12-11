@@ -534,14 +534,14 @@ async function startMizarCompilation(mizarBlock, toggleErrorPanel, mizarId) {
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
       },
-      body: data,
+      body: data + "&id=" + encodeURIComponent(JSINFO.id),
     });
     if (!response.ok) {
       throw new Error("Network response was not ok");
     }
 
     mizarBlock.eventSource = new EventSource(
-      DOKU_BASE + "lib/exe/ajax.php?call=view_sse&" + data
+      DOKU_BASE + "lib/exe/ajax.php?call=view_sse"
     );
 
     mizarBlock.eventSource.onmessage = function (event) {

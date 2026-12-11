@@ -163,6 +163,45 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
 
     /* ===================== Source ===================== */
 
+    // A page's vocabulary is saved by the ordinary DokuWiki page editor.
+    // Keep custom articles and their generated preliminaries in a private workspace.
+    private function vocabularyWork($page, $text)
+    {
+        $paths = $this->resolvePaths();
+        if (!preg_match_all('~^<code text ([a-zA-Z0-9_]{1,8})\.voc>[ \t]*\r?\n(.*?)^</code>[ \t]*\r?$~ms', $text, $matches, PREG_SET_ORDER)) {
+            return $paths['work'];
+        }
+        $vocabs = [];
+        foreach ($matches as $match) {
+            $name = strtolower($match[1]);
+            if (isset($vocabs[$name]) || strlen($match[2]) > 65536 || strpos($match[2], "\0") !== false) {
+                throw new RuntimeException('Invalid or duplicate vocabulary: ' . $name);
+            }
+            $vocabs[$name] = $match[2];
+        }
+        // Immutable vocabulary versions also keep concurrent revisions separate.
+        ksort($vocabs);
+        $work = dirname(metaFN($page, '.meta')) . '/.mizar-work/' . hash('sha256', $page . serialize($vocabs));
+        foreach (['dict', 'prel', 'TEXT'] as $part) {
+            $dir = $work . '/' . $part;
+            if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
+                throw new RuntimeException('Cannot create Mizar work directory');
+            }
+        }
+        foreach ($vocabs as $name => $body) {
+            $dest = $work . '/dict/' . $name . '.voc';
+            if (is_file($dest)) continue;
+            $tmp = tempnam($work . '/dict', 'voc');
+            if (!$tmp || file_put_contents($tmp, $body) !== strlen($body) ||
+                (!@rename($tmp, $dest) && !is_file($dest))) {
+                if ($tmp) @unlink($tmp);
+                throw new RuntimeException('Cannot save vocabulary');
+            }
+            if (is_file($tmp)) unlink($tmp);
+        }
+        return $work;
+    }
+
     private function handleSourceCompileRequest()
     {
         global $INPUT;
@@ -172,7 +211,16 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
         if ($mizarData === null) { $this->sendAjaxResponse(false, 'Mizar content not found'); return; }
         if (isset($mizarData['error'])) { $this->sendAjaxResponse(false, $mizarData['error']); return; }
 
-        $filePath = $this->saveMizarContent($mizarData);
+        $page = cleanID($INPUT->post->str('id'));
+        $work = $this->resolvePaths()['work'];
+        if ($page !== '' && strpos($pageContent, '.voc>') !== false) {
+            if (!checkSecurityToken() || auth_quickaclcheck($page) < AUTH_EDIT) {
+                $this->sendAjaxResponse(false, 'Page edit permission required');
+            }
+            try { $work = $this->vocabularyWork($page, $pageContent); }
+            catch (RuntimeException $e) { $this->sendAjaxResponse(false, $e->getMessage()); }
+        }
+        $filePath = $this->saveMizarContent($mizarData, $work);
         if (session_status() !== PHP_SESSION_ACTIVE) session_start();
         $_SESSION['source_filepath'] = $filePath;
 
@@ -204,7 +252,16 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
     {
         global $INPUT;
         $content = $INPUT->post->str('content');
-        $filePath = $this->createTempFile($content);
+        $page = cleanID($INPUT->post->str('id'));
+        $work = $this->resolvePaths()['work'];
+        if ($page !== '' && page_exists($page)) {
+            if (auth_quickaclcheck($page) < AUTH_READ) {
+                http_response_code(403); $this->sendAjaxResponse(false, 'Page read permission required');
+            }
+            try { $work = $this->vocabularyWork($page, rawWiki($page)); }
+            catch (RuntimeException $e) { http_response_code(400); $this->sendAjaxResponse(false, $e->getMessage()); }
+        }
+        $filePath = $this->createTempFile($content, $work);
 
         if (session_status() !== PHP_SESSION_ACTIVE) session_start();
         $_SESSION['view_filepath'] = $filePath;
@@ -281,10 +338,9 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
         return (bool)preg_match('/^[A-Za-z0-9_]+$/', $fileName);
     }
 
-    private function saveMizarContent($mizarData)
+    private function saveMizarContent($mizarData, $work)
     {
-        $paths = $this->resolvePaths();
-        $textDir = $paths['work'] . DIRECTORY_SEPARATOR . 'TEXT';
+        $textDir = $work . DIRECTORY_SEPARATOR . 'TEXT';
         if (!is_dir($textDir)) @mkdir($textDir, 0777, true);
 
         $filePath = $textDir . DIRECTORY_SEPARATOR . $mizarData['fileName'];
@@ -292,10 +348,9 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
         return $filePath;
     }
 
-    private function createTempFile($content)
+    private function createTempFile($content, $work)
     {
-        $paths = $this->resolvePaths();
-        $textDir = $paths['work'] . DIRECTORY_SEPARATOR . 'TEXT';
+        $textDir = $work . DIRECTORY_SEPARATOR . 'TEXT';
         if (!is_dir($textDir)) @mkdir($textDir, 0777, true);
 
         $tempFilename = $textDir . DIRECTORY_SEPARATOR . str_replace('.', '_', uniqid('tmp', true)) . ".miz";
@@ -339,7 +394,7 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
     private function streamSourceOutput($filePath)
     {
         $paths = $this->resolvePaths();
-        $workPath  = $paths['work'];
+        $workPath  = dirname(dirname($filePath));
         $sharePath = $paths['share'];
         putenv("MIZFILES={$sharePath}");
 
@@ -364,7 +419,7 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
     private function streamViewCompileOutput($filePath)
     {
         $paths = $this->resolvePaths();
-        $workPath  = $paths['work'];
+        $workPath  = dirname(dirname($filePath));
         $sharePath = $paths['share'];
         putenv("MIZFILES={$sharePath}");
 

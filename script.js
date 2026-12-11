@@ -81,7 +81,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         headers: {
                             'Content-Type': 'application/x-www-form-urlencoded'
                         },
-                        body: 'content=' + encodeURIComponent(pageContent)
+                        body: new URLSearchParams({content: pageContent, id: JSINFO.id, sectok: JSINFO.sectok})
                     });
 
                     const data = await response.json();
@@ -152,4 +152,50 @@ document.addEventListener('DOMContentLoaded', function() {
             editButtons.appendChild(clearButton);
         }
     }
+});
+
+// Store the vocabulary alongside its article, using DokuWiki's versioned page source.
+document.addEventListener('DOMContentLoaded', () => {
+    const editor = document.getElementById('wiki__text');
+    const bar = document.querySelector('.editButtons');
+    if (!editor || !bar) return;
+    const article = editor.value.match(/<mizar\s+([a-z0-9_]{1,8})(?:\.miz)?\s*>/i);
+    if (!article) return;
+    const name = article[1].toLowerCase();
+    const block = new RegExp('^<code text ' + name + '\\.voc>[ \\t]*\\r?\\n([\\s\\S]*?)^</code>[ \\t]*\\r?$', 'im');
+    const panel = document.createElement('details');
+    const header = document.createElement('summary');
+    header.textContent = name + '.voc を貼り付け';
+    const input = document.createElement('textarea');
+    input.rows = 8;
+    input.style.width = '100%';
+    input.setAttribute('aria-label', name + '.voc の内容');
+    const file = document.createElement('input');
+    file.type = 'file';
+    file.accept = '.voc,text/plain';
+    file.onchange = async () => {
+        if (file.files.length) input.value = await file.files[0].text();
+    };
+    const apply = document.createElement('button');
+    apply.type = 'button';
+    apply.textContent = '本文に反映';
+    const status = document.createElement('span');
+    status.setAttribute('role', 'status');
+    panel.ontoggle = () => {
+        if (panel.open && !input.value) input.value = (editor.value.match(block) || [])[1] || '';
+    };
+    apply.onclick = () => {
+        if (!input.value.trim() || /^<\/code>/im.test(input.value)) {
+            status.textContent = '語彙ファイルの内容を確認してください。';
+            return;
+        }
+        const snippet = '<code text ' + name + '.voc>\n' + input.value.trimEnd() + '\n</code>';
+        editor.value = block.test(editor.value)
+            ? editor.value.replace(block, () => snippet)
+            : editor.value.trimEnd() + '\n\n' + snippet + '\n';
+        editor.dispatchEvent(new Event('input', {bubbles: true}));
+        status.textContent = '反映しました。ページを保存して Compile を押してください。';
+    };
+    panel.append(header, input, file, apply, status);
+    bar.before(panel);
 });
