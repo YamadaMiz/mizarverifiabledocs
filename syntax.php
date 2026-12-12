@@ -64,7 +64,7 @@ class syntax_plugin_mizarverifiabledocs extends \dokuwiki\Extension\SyntaxPlugin
             $renderer->doc .= '<dd><div class="editor-container" data-content="' . htmlspecialchars($content) . '"></div></dd>';
             $renderer->doc .= '</dl>';
             $renderer->doc .= '<div id="output' . $mizarId . '" class="output"></div>';
-            $renderer->doc .= '<script type="module" src="' . DOKU_BASE . 'lib/plugins/mizarverifiabledocs/dist/script.js?v=pagevoc1"></script>';
+            $renderer->doc .= '<script type="module" src="' . DOKU_BASE . 'lib/plugins/mizarverifiabledocs/dist/script.js?v=check025rc2"></script>';
             $renderer->doc .= '</div>';
         } else {
             $renderer->doc .= "<mizar $filename>$content</mizar>";

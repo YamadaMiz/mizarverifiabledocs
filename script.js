@@ -3,6 +3,9 @@
 // DokuWiki Plugin Mizar Verifiable Docs (Source View Script)
 
 "use strict";
+window.mizarUiText = function(en, ja) {
+    return /^ja(?:-|$)/i.test(document.documentElement.lang) ? ja : en;
+};
 document.addEventListener('DOMContentLoaded', function() {
     const editButtons = document.querySelector('.editButtons');
     if (editButtons && !document.getElementById('edbtn__miz2prel')) {
@@ -16,7 +19,7 @@ document.addEventListener('DOMContentLoaded', function() {
             miz2prelButton.classList.add('miz2prel-button');
 
             const clearButton = document.createElement('button');
-            clearButton.textContent = 'Clear';
+            clearButton.textContent = window.mizarUiText('Clear', 'クリア');
             clearButton.id = 'edbtn__clear';
             clearButton.type = 'button';
             clearButton.classList.add('clear-button');
@@ -28,24 +31,6 @@ document.addEventListener('DOMContentLoaded', function() {
                     outputDiv.style.backgroundColor = '';
                 }
 
-                try {
-                    const response = await fetch(DOKU_BASE + "lib/exe/ajax.php?call=clear_temp_files", {
-                        method: "POST",
-                        headers: {
-                            "Content-Type": "application/x-www-form-urlencoded"
-                        }
-                    });
-
-                    const data = await response.json();
-                    if (data.success) {
-                        console.log(data.message);
-                    } else {
-                        console.error("Failed to clear temporary files:", data.message);
-                    }
-                } catch (error) {
-                    console.error("Error clearing temporary files:", error);
-                }
-
                 clearButton.style.display = 'none';
                 miz2prelButton.style.display = 'inline-block';
             });
@@ -53,7 +38,7 @@ document.addEventListener('DOMContentLoaded', function() {
             miz2prelButton.addEventListener('click', async function() {
                 const editor = document.getElementById('wiki__text');
                 if (!editor) {
-                    alert('Editor not found');
+                    alert(window.mizarUiText('Editor not found', 'エディターが見つかりません'));
                     return;
                 }
 
@@ -75,77 +60,16 @@ document.addEventListener('DOMContentLoaded', function() {
                 spinner.innerHTML = 'Loading...';
                 miz2prelButton.parentNode.insertBefore(spinner, miz2prelButton.nextSibling);
 
-                try {
-                    const response = await fetch(DOKU_BASE + 'lib/exe/ajax.php?call=source_compile', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/x-www-form-urlencoded'
-                        },
-                        body: new URLSearchParams({content: pageContent, id: JSINFO.id, sectok: JSINFO.sectok})
-                    });
-
-                    const data = await response.json();
-
-                    if (data.success) {
-                        const eventSource = new EventSource(DOKU_BASE + 'lib/exe/ajax.php?call=source_sse');
-
-                        eventSource.onmessage = function(event) {
-                            outputDiv.innerHTML += event.data + '<br>';
-                        };
-
-                        eventSource.addEventListener('compileErrors', function(event) {
-                            try {
-                                const errors = JSON.parse(event.data);
-                                let errorContent = '';
-                                errors.forEach(function(error) {
-                                    const { line, column, message } = error;
-                                    errorContent += `❌ ${message} (Ln: ${line}, Col: ${column})<br>`;
-                                });
-                                outputDiv.innerHTML += errorContent;
-                                outputDiv.style.backgroundColor = '#fcc';
-                            } catch (e) {
-                                console.error('Failed to parse error data:', e);
-                            }
-                        });
-
-                        eventSource.addEventListener('end', function(event) {
-                            outputDiv.innerHTML += "Compilation complete<br>";
-                            if (!outputDiv.innerHTML.includes('❌')) {
-                                outputDiv.style.backgroundColor = '#ccffcc';
-                            }
-                            eventSource.close();
-
-                            // ▼ Spinnerを削除（コンパイル完了後）
-                            spinner.remove();
-                        });
-
-                        eventSource.onerror = function(event) {
-                            console.error('EventSource failed:', event);
-                            eventSource.close();
-
-                            // ▼ Spinnerを削除（エラー発生時）
-                            spinner.remove();
-                        };
-
-                        miz2prelButton.style.display = 'none';
-                        clearButton.style.display = 'inline-block';
-                    } else {
-                        outputDiv.innerHTML = 'Error: ' + data.message;
-                        outputDiv.style.backgroundColor = '#fcc';
-                        miz2prelButton.style.display = 'none';
-                        clearButton.style.display = 'inline-block';
-
-                        // ▼ Spinnerを削除（サーバーレスポンスエラー時）
-                        spinner.remove();
-                    }
-                } catch (error) {
-                    console.error('Error:', error);
-                    outputDiv.innerHTML = 'Error: ' + error;
-                    outputDiv.style.backgroundColor = '#fcc';
-
-                    // ▼ Spinnerを削除（キャッチ時）
-                    spinner.remove();
-                }
+                miz2prelButton.disabled = true;
+                await window.runMizarCheck('source', pageContent, outputDiv,
+                    () => editor.value === pageContent);
+                spinner.remove();
+                miz2prelButton.disabled = false;
+                miz2prelButton.style.display = 'none';
+                clearButton.style.display = 'inline-block';
+                editor.addEventListener('input', function() {
+                    clearButton.click();
+                }, {once: true});
             });
 
             editButtons.appendChild(miz2prelButton);
@@ -165,11 +89,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const block = new RegExp('^<code text ' + name + '\\.voc>[ \\t]*\\r?\\n([\\s\\S]*?)^</code>[ \\t]*\\r?$', 'im');
     const panel = document.createElement('details');
     const header = document.createElement('summary');
-    header.textContent = name + '.voc を貼り付け';
+    header.textContent = window.mizarUiText('Paste ' + name + '.voc', name + '.voc を貼り付け');
     const input = document.createElement('textarea');
     input.rows = 8;
     input.style.width = '100%';
-    input.setAttribute('aria-label', name + '.voc の内容');
+    input.setAttribute('aria-label', window.mizarUiText(name + '.voc contents', name + '.voc の内容'));
     const file = document.createElement('input');
     file.type = 'file';
     file.accept = '.voc,text/plain';
@@ -178,7 +102,7 @@ document.addEventListener('DOMContentLoaded', () => {
     };
     const apply = document.createElement('button');
     apply.type = 'button';
-    apply.textContent = '本文に反映';
+    apply.textContent = window.mizarUiText('Apply to page', '本文に反映');
     const status = document.createElement('span');
     status.setAttribute('role', 'status');
     panel.ontoggle = () => {
@@ -186,7 +110,7 @@ document.addEventListener('DOMContentLoaded', () => {
     };
     apply.onclick = () => {
         if (!input.value.trim() || /^<\/code>/im.test(input.value)) {
-            status.textContent = '語彙ファイルの内容を確認してください。';
+            status.textContent = window.mizarUiText('Check the vocabulary file contents.', '語彙ファイルの内容を確認してください。');
             return;
         }
         const snippet = '<code text ' + name + '.voc>\n' + input.value.trimEnd() + '\n</code>';
@@ -194,8 +118,65 @@ document.addEventListener('DOMContentLoaded', () => {
             ? editor.value.replace(block, () => snippet)
             : editor.value.trimEnd() + '\n\n' + snippet + '\n';
         editor.dispatchEvent(new Event('input', {bubbles: true}));
-        status.textContent = '反映しました。ページを保存して Compile を押してください。';
+        status.textContent = window.mizarUiText('Applied. Save the page, then click Compile.', '反映しました。ページを保存して「検証」を押してください。');
     };
     panel.append(header, input, file, apply, status);
     bar.before(panel);
 });
+
+
+// A partial stream, a failed request or a stale result can never signal success.
+window.runMizarCheck = async function(kind, content, panel, current, mark) {
+    const base = DOKU_BASE + 'lib/exe/ajax.php?call=' + kind;
+    const status = document.createElement('strong');
+    status.setAttribute('role', 'status');
+    status.textContent = window.mizarUiText('Running…', '実行中…');
+    panel.textContent = '';
+    panel.style.backgroundColor = '#eee';
+    panel.append(status, document.createElement('br'));
+    const log = function(line) { panel.append(line, document.createElement('br')); };
+    let failed = false;
+    let stream;
+    try {
+        const body = new URLSearchParams({content: content, id: JSINFO.id,
+            sectok: JSINFO.sectok || ''});
+        const response = await fetch(base + '_compile', {method: 'POST', body: body});
+        const job = await response.json();
+        if (!response.ok || !job.success || !job.data || !job.data.ticket)
+            throw new Error(job.message || window.mizarUiText('Request failed', '要求に失敗しました'));
+        const ok = await new Promise(function(resolve, reject) {
+            stream = new EventSource(base + '_sse&ticket=' + encodeURIComponent(job.data.ticket));
+            stream.onmessage = function(event) { log(event.data); };
+            stream.onerror = function() { reject(new Error(window.mizarUiText('Connection interrupted', '通信が切断されました'))); };
+            stream.addEventListener('compileErrors', function(event) {
+                failed = true;
+                try {
+                    JSON.parse(event.data).forEach(function(error) {
+                        const label = '[Ln ' + error.line + ', Col ' + error.column + ']';
+                        const link = document.createElement('a');
+                        link.textContent = label;
+                        panel.append('❌ ' + error.message + ' ');
+                        if (mark && current()) mark(error, link);
+                        log(link);
+                    });
+                } catch (err) { reject(err); }
+            });
+            stream.addEventListener('end', function(event) {
+                try { resolve(JSON.parse(event.data).success === true && !failed); }
+                catch (err) { reject(err); }
+            });
+        });
+        if (!current()) {
+            status.textContent = window.mizarUiText('Text changed. Run again.', '本文が変更されました。再実行してください。');
+            return;
+        }
+        status.textContent = ok ? (kind === 'source' ? window.mizarUiText('miz2prel completed', 'miz2prel 完了') : window.mizarUiText('Verified', '検証済み')) : window.mizarUiText('Verification failed', '検証失敗');
+        panel.style.backgroundColor = ok ? '#ccffcc' : '#fcc';
+    } catch (err) {
+        status.textContent = window.mizarUiText('Verification incomplete', '検証未完了');
+        log(err.message);
+        panel.style.backgroundColor = '#fcc';
+    } finally {
+        if (stream) stream.close();
+    }
+};

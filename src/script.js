@@ -15,6 +15,8 @@ import {
   foldNodeProp,
   foldInside,
   foldGutter,
+  unfoldEffect,
+  foldedRanges,
   foldKeymap,
   codeFolding,
   indentNodeProp,
@@ -176,7 +178,7 @@ const errorDecorationsField = StateField.define({
     decorations = decorations.map(tr.changes);
     for (let effect of tr.effects) {
       if (effect.is(errorDecorationEffect)) {
-        decorations = decorations.update({ add: effect.value });
+        decorations = Decoration.set(effect.value, true);
       }
     }
     return decorations;
@@ -187,12 +189,20 @@ const errorDecorationsField = StateField.define({
 // -----------------------------
 // Hide/Show 関連
 // -----------------------------
+const ui = (en, ja) => /^ja(?:-|$)/i.test(document.documentElement.lang) ? ja : en;
+
 function toggleMizarEditor(wrapper, hide) {
   const elementsToToggle = wrapper.querySelectorAll(
     ".editor-container, .copy-button, .edit-button, .reset-button, .compile-button"
   );
   elementsToToggle.forEach((el) => {
-    el.style.display = hide ? "none" : "";
+    if (hide && el.dataset.mizarDisplay === undefined) {
+      el.dataset.mizarDisplay = el.style.display;
+      el.style.display = "none";
+    } else if (!hide && el.dataset.mizarDisplay !== undefined) {
+      el.style.display = el.dataset.mizarDisplay;
+      delete el.dataset.mizarDisplay;
+    }
   });
 
   const hideButton = wrapper.querySelector(".hide-button");
@@ -217,6 +227,13 @@ document.addEventListener(
       return;
     }
 
+    const labels = {Copy:"コピー", Edit:"編集", Reset:"リセット", Compile:"検証",
+      Hide:"隠す", Show:"表示", Graph:"グラフ", "Hide All":"すべて隠す",
+      "Show All":"すべて表示", "Reset All":"すべてリセット"};
+    document.querySelectorAll(".mizarWrapper button, .hideAllContainer button").forEach(button => {
+      const en = button.textContent.trim();
+      if (Object.hasOwn(labels, en)) button.textContent = ui(en, labels[en]);
+    });
     wrappers.forEach((block) => {
       const mizarId = block.id.replace("mizarBlock", "");
       if (!block.querySelector(".editor-container").firstChild) {
@@ -303,13 +320,8 @@ const errorPanelState = StateField.define({
   provide: (f) => showPanel.from(f, (val) => (val ? createPanel(val) : null)),
 });
 
-function createPanel(content) {
-  return (_view) => {
-    let dom = document.createElement("div");
-    dom.innerHTML = content;
-    dom.className = "cm-error-panel";
-    return { dom };
-  };
+function createPanel(dom) {
+  return () => ({ dom });
 }
 
 function calculateStartLineNumber(targetMizarId) {
@@ -386,9 +398,24 @@ function setupMizarBlock(mizarBlock, mizarId) {
         bracketHighlighter(),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
-            adjustLineNumbersForAllEditors();
+            queueMicrotask(() => {
+              adjustLineNumbersForAllEditors();
+              clearJump();
+              for (const id of editorOrder.slice(editorOrder.indexOf(mizarId))) {
+                const view = editors[id];
+                const graph = document.getElementById("outputmizarBlock" + id);
+                if (graph && graph.hasChildNodes()) {
+                  graph.replaceChildren();
+                  graph.style.display = "none";
+                }
+                if (view.state.field(errorPanelState) || view.state.field(errorDecorationsField).size) {
+                  view.dispatch({effects: [toggleErrorPanel.of(null), errorDecorationEffect.of([])]});
+                }
+              }
+            });
           }
         }),
+        jumpField,
         errorPanelState,
         errorDecorationsField,
         mizarWithIndent,
@@ -459,33 +486,6 @@ function setupMizarBlock(mizarBlock, mizarId) {
       effects: errorDecorationEffect.of([]),
     });
 
-    try {
-      const response = await fetch(
-        DOKU_BASE + "lib/exe/ajax.php?call=clear_temp_files",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/x-www-form-urlencoded",
-          },
-        }
-      );
-
-      const text = await response.text();
-      let data;
-      try {
-        data = JSON.parse(text);
-      } catch (error) {
-        throw new Error("Server returned a non-JSON response: " + text);
-      }
-
-      if (data.success) {
-        console.log(data.message);
-      } else {
-        console.error("Failed to clear temporary files:", data.message);
-      }
-    } catch (error) {
-      console.error("Error clearing temporary files:", error);
-    }
   });
 
   graphButton.addEventListener("click", () => {
@@ -513,7 +513,7 @@ function setupMizarBlock(mizarBlock, mizarId) {
 function scrollToLine(editor, line) {
   const lineInfo = editor.state.doc.line(line);
   editor.dispatch({
-    scrollIntoView: { from: lineInfo.from, to: lineInfo.to },
+    effects: EditorView.scrollIntoView(lineInfo.from, {y: "center"}),
   });
 }
 
@@ -521,134 +521,129 @@ function scrollToLine(editor, line) {
 // コンパイル開始
 // -----------------------------
 async function startMizarCompilation(mizarBlock, toggleErrorPanel, mizarId) {
-  if (mizarBlock.eventSource) {
-    mizarBlock.eventSource.close();
+  const editor = editors[mizarId];
+  const content = getCombinedContentUntil(mizarBlock);
+  const panel = document.createElement("div");
+  panel.className = "cm-error-panel";
+  for (const id of editorOrder.slice(0, editorOrder.indexOf(mizarId) + 1)) {
+    editors[id].dispatch({effects: errorDecorationEffect.of([])});
   }
-
-  const combinedContent = getCombinedContentUntil(mizarBlock);
-  const data = "content=" + encodeURIComponent(combinedContent);
-
-  try {
-    const response = await fetch(DOKU_BASE + "lib/exe/ajax.php?call=view_compile", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: data + "&id=" + encodeURIComponent(JSINFO.id),
-    });
-    if (!response.ok) {
-      throw new Error("Network response was not ok");
-    }
-
-    mizarBlock.eventSource = new EventSource(
-      DOKU_BASE + "lib/exe/ajax.php?call=view_sse"
-    );
-
-    mizarBlock.eventSource.onmessage = function (event) {
-      const editor = editors[mizarId];
-      let content = editor.state.field(errorPanelState) || "";
-      content += event.data + "<br>";
-      editor.dispatch({
-        effects: toggleErrorPanel.of(content),
-      });
-
-      if (content.includes("❌")) {
-        editor.dom.querySelector(".cm-error-panel").style.backgroundColor = "#fcc";
-      } else {
-        editor.dom.querySelector(".cm-error-panel").style.backgroundColor =
-          "#ccffcc";
-      }
-    };
-
-    mizarBlock.eventSource.addEventListener("compileErrors", function (event) {
-      try {
-        const errors = JSON.parse(event.data);
-        let errorContent = editors[mizarId].state.field(errorPanelState) || "";
-        const decorationsPerEditor = {};
-
-        errors.forEach(function (error) {
-          const { line, column, message } = error;
-          const link = `<a href="#" class="error-link" data-line="${line}" data-column="${column}">[Ln ${line}, Col ${column}]</a>`;
-          errorContent += `❌ ${message} ${link}<br>`;
-
-          const editorInfo = getEditorForGlobalLine(line);
-          if (editorInfo) {
-            const { editor, localLine } = editorInfo;
-            const lineInfo = editor.state.doc.line(localLine);
-            const from = lineInfo.from + (column - 1);
-            const to = from + 1;
-
-            if (from >= lineInfo.from && to <= lineInfo.to) {
-              const deco = Decoration.mark({
-                class: "error-underline",
-                attributes: {
-                  title: `${message} (Ln ${line}, Col ${column})`,
-                },
-              }).range(from, to);
-              const editorId = Object.keys(editors).find(
-                (key) => editors[key] === editor
-              );
-              if (!decorationsPerEditor[editorId]) {
-                decorationsPerEditor[editorId] = [];
-              }
-              decorationsPerEditor[editorId].push(deco);
-            }
-          }
-        });
-
-        for (let editorId in decorationsPerEditor) {
-          const editor = editors[editorId];
-          const decorations = decorationsPerEditor[editorId];
-          if (decorations.length > 0) {
-            editor.dispatch({
-              effects: errorDecorationEffect.of(decorations.sort((a, b) => a.from - b.from)),
-            });
-          }
-        }
-
-        editors[mizarId].dispatch({
-          effects: [toggleErrorPanel.of(errorContent)],
-        });
-
-        if (errorContent.includes("❌")) {
-          editors[mizarId].dom.querySelector(".cm-error-panel").style.backgroundColor =
-            "#fcc";
-        } else {
-          editors[mizarId].dom.querySelector(".cm-error-panel").style.backgroundColor =
-            "#ccffcc";
-        }
-
-        const errorPanel = editors[mizarId].dom.querySelector(".cm-error-panel");
-        errorPanel.querySelectorAll(".error-link").forEach((link) => {
-          link.addEventListener("click", function (e) {
-            e.preventDefault();
-            const line = parseInt(link.getAttribute("data-line"), 10);
-            const editorInfo = getEditorForGlobalLine(line);
-            if (editorInfo) {
-              const { editor, localLine } = editorInfo;
-              scrollToLine(editor, localLine);
-            }
-          });
-        });
-      } catch (e) {
-        console.error("Failed to parse error data:", e);
-        console.error("Event data:", event.data);
-      }
-    });
-
-    mizarBlock.eventSource.onerror = () => {
-      mizarBlock.eventSource.close();
-      mizarBlock.isRequestInProgress = false;
-      finalizeCompilation(mizarBlock);
-    };
-  } catch (error) {
-    console.error("Fetch error: ", error);
-    mizarBlock.isRequestInProgress = false;
+  editor.dispatch({effects: toggleErrorPanel.of(panel)});
+  const current = () => editor.state.field(errorPanelState) === panel &&
+    getCombinedContentUntil(mizarBlock) === content;
+  const marks = new Map();
+  if (!window.runMizarCheck) {
+    panel.textContent = "Please refresh the plugin scripts.";
+    panel.style.backgroundColor = "#fcc";
+    return;
   }
+  await window.runMizarCheck("view", content, panel, current, ({line, column, message}, link) => {
+    const info = getEditorForGlobalLine(line);
+    if (!info) return;
+    const {editor: target, localLine} = info;
+    link.href = "#";
+    link.className = "error-link";
+    link.onclick = event => {
+      event.preventDefault();
+      scrollToLine(target, localLine);
+    };
+    const row = target.state.doc.line(localLine);
+    if (!row.length) return;
+    const from = Math.min(row.to - 1, row.from + Math.max(0, column - 1));
+    const ranges = marks.get(target) || [];
+    ranges.push(Decoration.mark({class: "error-underline", attributes: {
+      title: message + " (Ln " + line + ", Col " + column + ")"
+    }}).range(from, from + 1));
+    marks.set(target, ranges);
+    target.dispatch({effects: errorDecorationEffect.of(ranges.slice())});
+  });
+  editor.requestMeasure();
 }
-//-----------------------------
+
 // ★ Graph 可視化処理
 //-----------------------------
+const jumpEffect = StateEffect.define();
+const jumpField = StateField.define({
+  create: () => Decoration.none,
+  update(value, tr) {
+    if (tr.docChanged) return Decoration.none;
+    for (const effect of tr.effects) {
+      if (effect.is(jumpEffect)) return effect.value;
+    }
+    return value;
+  },
+  provide: field => EditorView.decorations.from(field)
+});
+let jump = null;
+function clearJump() {
+  if (!jump) return;
+  const {editor, back} = jump;
+  jump = null;
+  back.remove();
+  editor.dispatch({effects: jumpEffect.of(Decoration.none)});
+}
+
+function jumpToSource(node, line) {
+  const info = getEditorForGlobalLine(line);
+  if (!info) return;
+  clearJump();
+  const {editor, localLine} = info;
+  const wrapper = editor.dom.closest(".mizarWrapper");
+  toggleMizarEditor(wrapper, false);
+  const pos = editor.state.doc.line(localLine).from;
+  const effects = [];
+  foldedRanges(editor.state).between(pos, pos, (from, to) => {
+    effects.push(unfoldEffect.of({from, to}));
+  });
+  effects.push(jumpEffect.of(Decoration.set([
+    Decoration.line({class:"mizar-jump-target"}).range(pos)
+  ])), EditorView.scrollIntoView(pos, {y:"center"}));
+  editor.dispatch({effects});
+  const back = document.createElement("button");
+  back.className = "mizar-jump-back";
+  back.type = "button";
+  back.textContent = ui("↩ Back to graph", "↩ グラフに戻る");
+  back.onclick = () => {
+    clearJump();
+    if (!node.isConnected) return;
+    node.focus({preventScroll:true});
+    node.scrollIntoView({block:"center"});
+  };
+  document.body.append(back);
+  jump = {editor, back, node};
+  back.focus({preventScroll:true});
+  editor.requestMeasure({
+    read: view => view.dom.querySelector(".mizar-jump-target"),
+    write: el => {
+      if (jump?.node === node && el) el.scrollIntoView({block:"center"});
+    }
+  });
+}
+
+function wireGraph(out) {
+  const svg = out.querySelector("svg");
+  if (!svg) return;
+  svg.setAttribute("role", "group");
+  svg.setAttribute("aria-label", ui("Mizar dependencies", "Mizar の依存関係"));
+  for (const node of svg.querySelectorAll("g[data-mizar-line]")) {
+    const line = Number(node.dataset.mizarLine);
+    if (!Number.isSafeInteger(line) || !getEditorForGlobalLine(line)) continue;
+    const name = Array.from(node.querySelectorAll("text"), t => t.textContent).join(" ");
+    const label = name + ui(" — Go to line " + line, " — " + line + " 行目へ移動");
+    node.querySelector("title").textContent = label;
+    node.setAttribute("aria-label", label);
+    node.setAttribute("role", "link");
+    node.setAttribute("tabindex", "0");
+    node.addEventListener("click", () => jumpToSource(node, line));
+    node.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        jumpToSource(node, line);
+      }
+    });
+  }
+}
+
 async function startGraphVisualization(mizarBlock, mizarId) {
   const combined = getCombinedContentUntil(mizarBlock);   // 既存関数を再利用
   const data = "content=" + encodeURIComponent(combined);
@@ -668,22 +663,28 @@ async function startGraphVisualization(mizarBlock, mizarId) {
     const json = await res.json();
     const out  = mizarBlock.querySelector(`#outputmizarBlock${mizarId}`);
 
+    if (combined !== getCombinedContentUntil(mizarBlock)) return;
+    if (jump && out.contains(jump.node)) clearJump();
     if (json.success) {
       /* ▼ SVG と X ボタンをまとめて挿入 */
       out.innerHTML =
         `<div class="graph-wrapper">
-          <button class="close-graph" title="Close">✖</button>
+          <button class="close-graph" type="button" title="${ui("Close","閉じる")}">✖</button>
+          <small>${document.documentElement.lang.startsWith("ja")
+            ? "実線は明示的な参照、破線は登録から推定した依存関係です。"
+            : "Solid arrows show explicit references. Dashed arrows show dependencies inferred from registrations."}<br>${ui("Select a local node to jump to its source.", "記事内のノードを選ぶと該当行に移動します。")}</small>
           ${json.data.svg}
         </div>`;
       out.style.display = 'block';
 
-      /* ▼ ボタンにイベントを付与 */
+      wireGraph(out);
       out.querySelector('.close-graph').addEventListener('click', () => {
+        if (jump && out.contains(jump.node)) clearJump();
         out.innerHTML = '';
         out.style.display = 'none';
       });
     } else {
-      out.innerHTML = `<pre class="err">${json.data.err}</pre>`;
+      out.textContent = json.message || "Graph unavailable";
       out.style.display = 'block';
     }
 
@@ -706,16 +707,7 @@ function getCombinedContentUntil(mizarBlock) {
       combinedContent += blockContent + "\n";
     }
   }
-  return combinedContent.trim();
-}
-
-function finalizeCompilation(mizarBlock) {
-  const compileButton = mizarBlock.querySelector("[id^='compileButton']");
-  const resetButton = mizarBlock.querySelector("[id^='resetButton']");
-
-  compileButton.style.display = "none";
-  resetButton.style.display = "inline-block";
-  mizarBlock.isRequestInProgress = false;
+  return combinedContent;
 }
 
 // -----------------------------
@@ -770,7 +762,7 @@ window.createMizarFile = async function (filename) {
       const downloadLink = contentWindow.document.createElement("a");
       downloadLink.href = url;
       downloadLink.download = filename;
-      downloadLink.textContent = "⬇️ Click here to download the file";
+      downloadLink.textContent = ui("Download the file", "ファイルをダウンロード");
       downloadLink.style.display = "block";
       downloadLink.style.marginTop = "10px";
       contentWindow.document.body.appendChild(downloadLink);
@@ -819,11 +811,11 @@ document.addEventListener("DOMContentLoaded", () => {
       navigator.clipboard
         .writeText(content)
         .then(() => {
-          buttonElement.textContent = "Copied!";
+          buttonElement.textContent = ui("Copied!", "コピーしました");
           buttonElement.disabled = true;
 
           setTimeout(() => {
-            buttonElement.textContent = "Copy";
+            buttonElement.textContent = ui("Copy", "コピー");
             buttonElement.disabled = false;
           }, 2000);
         })

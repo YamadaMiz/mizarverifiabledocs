@@ -39,7 +39,7 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
         switch ($event->data) {
             case 'clear_temp_files':
                 $event->preventDefault(); $event->stopPropagation();
-                $this->clearTempFiles(); break;
+                $this->sendAjaxResponse(true, 'Temporary files are managed per verification'); break;
 
             case 'source_compile':
                 $event->preventDefault(); $event->stopPropagation();
@@ -47,7 +47,7 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
 
             case 'source_sse':
                 $event->preventDefault(); $event->stopPropagation();
-                $this->handleSourceSSERequest(); break;
+                $this->handleStream('source'); break;
 
             case 'view_compile':
                 $event->preventDefault(); $event->stopPropagation();
@@ -55,7 +55,7 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
 
             case 'view_sse':
                 $event->preventDefault(); $event->stopPropagation();
-                $this->handleViewSSERequest(); break;
+                $this->handleStream('view'); break;
 
             case 'create_combined_file':
                 $event->preventDefault(); $event->stopPropagation();
@@ -93,6 +93,7 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
 
         $isAbs = function(string $p): bool {
             // Windowsドライブ/UNC/Unix ざっくり対応
+            $p = str_replace(chr(92), '/', $p);
             return $p !== '' && (preg_match('~^[A-Za-z]:[\\/]|^\\\\\\\\|^/~', $p) === 1);
         };
 
@@ -141,7 +142,7 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
      */
     private function openProcess(string $exeOrBat, array $args, string $cwd): array
     {
-        $des = [1 => ['pipe','w'], 2 => ['pipe','w']];
+        $des = [1 => ['pipe','w'], 2 => ['redirect',1]];
 
         if ($this->isWindows() && preg_match('/\.(bat|cmd)$/i', $exeOrBat)) {
             // cmd /C ""C:\path\tool.bat" "arg1" "arg2""
@@ -213,37 +214,14 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
 
         $page = cleanID($INPUT->post->str('id'));
         $work = $this->resolvePaths()['work'];
-        if ($page !== '' && strpos($pageContent, '.voc>') !== false) {
-            if (!checkSecurityToken() || auth_quickaclcheck($page) < AUTH_EDIT) {
-                $this->sendAjaxResponse(false, 'Page edit permission required');
-            }
+        if ($page === '' || !checkSecurityToken() || auth_quickaclcheck($page) < AUTH_EDIT) {
+            $this->sendAjaxResponse(false, 'Page edit permission required');
+        }
+        if (strpos($pageContent, '.voc>') !== false) {
             try { $work = $this->vocabularyWork($page, $pageContent); }
             catch (RuntimeException $e) { $this->sendAjaxResponse(false, $e->getMessage()); }
         }
-        $filePath = $this->saveMizarContent($mizarData, $work);
-        if (session_status() !== PHP_SESSION_ACTIVE) session_start();
-        $_SESSION['source_filepath'] = $filePath;
-
-        $this->sendAjaxResponse(true, 'Mizar content processed successfully');
-    }
-
-    private function handleSourceSSERequest()
-    {
-        header('Content-Type: text/event-stream');
-        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
-        header('Pragma: no-cache');
-        header('Expires: 0');
-
-        if (session_status() !== PHP_SESSION_ACTIVE) session_start();
-        if (empty($_SESSION['source_filepath'])) {
-            echo "data: Mizar file path not found in session\n\n"; @ob_flush(); @flush(); return;
-        }
-
-        $this->streamSourceOutput($_SESSION['source_filepath']);
-
-        echo "event: end\n";
-        echo "data: Compilation complete\n\n";
-        @ob_flush(); @flush();
+        $this->queueJob('source', $work, $mizarData['content'], $mizarData['fileName']);
     }
 
     /* ===================== View ===================== */
@@ -261,30 +239,50 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
             try { $work = $this->vocabularyWork($page, rawWiki($page)); }
             catch (RuntimeException $e) { http_response_code(400); $this->sendAjaxResponse(false, $e->getMessage()); }
         }
-        $filePath = $this->createTempFile($content, $work);
-
-        if (session_status() !== PHP_SESSION_ACTIVE) session_start();
-        $_SESSION['view_filepath'] = $filePath;
-
-        $this->sendAjaxResponse(true, 'Mizar content processed successfully');
+        $this->queueJob('view', $work, $content);
     }
 
-    private function handleViewSSERequest()
+    // A one-use ticket ties each event stream to the exact submitted text.
+    private function queueJob($kind, $work, $content, $filename = null)
     {
-        header('Content-Type: text/event-stream');
-        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
-        header('Pragma: no-cache');
-        header('Expires: 0');
-
+        if (trim($content) === '') $this->sendAjaxResponse(false, 'Empty Mizar article');
         if (session_status() !== PHP_SESSION_ACTIVE) session_start();
-        if (empty($_SESSION['view_filepath'])) {
-            echo "data: Mizar file path not found in session\n\n"; @ob_flush(); @flush(); return;
+        $jobs = $_SESSION['mizar_jobs'] ?? [];
+        foreach ($jobs as $key => $job) {
+            if ($job['expires'] < time()) unset($jobs[$key]);
         }
+        if (count($jobs) >= 16) $this->sendAjaxResponse(false, 'Too many pending requests');
+        $ticket = bin2hex(random_bytes(16));
+        $jobs[$ticket] = [
+            'kind' => $kind, 'work' => $work, 'content' => $content,
+            'filename' => $filename, 'expires' => time() + 120
+        ];
+        $_SESSION['mizar_jobs'] = $jobs;
+        session_write_close();
+        $this->sendAjaxResponse(true, 'Ready', ['ticket' => $ticket]);
+    }
 
-        $this->streamViewCompileOutput($_SESSION['view_filepath']);
-
-        echo "event: end\n";
-        echo "data: Compilation complete\n\n";
+    private function handleStream(string $kind)
+    {
+        global $INPUT;
+        if (session_status() !== PHP_SESSION_ACTIVE) session_start();
+        $ticket = $INPUT->get->str('ticket', '');
+        $job = $_SESSION['mizar_jobs'][$ticket] ?? null;
+        unset($_SESSION['mizar_jobs'][$ticket]);
+        session_write_close();
+        header('Content-Type: text/event-stream');
+        header('Cache-Control: no-store, no-cache');
+        header('X-Accel-Buffering: no');
+        $success = false;
+        try {
+            if (!$job || $job['kind'] !== $kind || $job['expires'] < time()) {
+                throw new RuntimeException('Request expired. Please retry.');
+            }
+            $success = $this->verifyJob($job);
+        } catch (RuntimeException $e) {
+            echo "data: ERROR: " . $e->getMessage() . "\n\n";
+        }
+        echo "event: end\ndata: " . json_encode(['success' => $success]) . "\n\n";
         @ob_flush(); @flush();
     }
 
@@ -338,118 +336,82 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
         return (bool)preg_match('/^[A-Za-z0-9_]+$/', $fileName);
     }
 
-    private function saveMizarContent($mizarData, $work)
+    private function verifyJob(array $job): bool
     {
-        $textDir = $work . DIRECTORY_SEPARATOR . 'TEXT';
-        if (!is_dir($textDir)) @mkdir($textDir, 0777, true);
-
-        $filePath = $textDir . DIRECTORY_SEPARATOR . $mizarData['fileName'];
-        file_put_contents($filePath, $mizarData['content']);
-        return $filePath;
-    }
-
-    private function createTempFile($content, $work)
-    {
-        $textDir = $work . DIRECTORY_SEPARATOR . 'TEXT';
-        if (!is_dir($textDir)) @mkdir($textDir, 0777, true);
-
-        $tempFilename = $textDir . DIRECTORY_SEPARATOR . str_replace('.', '_', uniqid('tmp', true)) . ".miz";
-        file_put_contents($tempFilename, $content);
-        return $tempFilename;
-    }
-
-    private function clearTempFiles()
-    {
-        $paths = $this->resolvePaths();
-        $dir = $paths['work'] . DIRECTORY_SEPARATOR . 'TEXT' . DIRECTORY_SEPARATOR;
-        $files = glob($dir . '*');
-
-        $errors = [];
-        foreach ($files as $f) {
-            if (is_file($f)) {
-                if (!$this->is_file_locked($f)) {
-                    $ok = false; $retries = 5;
-                    while ($retries-- > 0) { if (@unlink($f)) { $ok = true; break; } sleep(2); }
-                    if (!$ok) $errors[] = "Failed to delete: $f";
-                } else {
-                    $errors[] = "File is locked: $f";
-                }
+        $work = $job['work'];
+        $text = $work . DIRECTORY_SEPARATOR . 'TEXT';
+        if (!is_dir($text) && !@mkdir($text, 0700, true) && !is_dir($text)) {
+            throw new RuntimeException('Cannot create Mizar TEXT directory');
+        }
+        $view = $job['kind'] === 'view';
+        $name = $view ? 'tmp' . bin2hex(random_bytes(10)) . '.miz' : $job['filename'];
+        $path = $text . DIRECTORY_SEPARATOR . $name;
+        $lock = null;
+        if (!$view) {
+            // miz2prel requires a stable article name and writes shared prel files.
+            $lock = @fopen($work . DIRECTORY_SEPARATOR . '.miz2prel.lock', 'c');
+            if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
+                throw new RuntimeException('Cannot lock miz2prel workspace. Please retry.');
             }
         }
-        if ($errors) $this->sendAjaxResponse(false, 'Some files could not be deleted', $errors);
-        else         $this->sendAjaxResponse(true, 'Temporary files cleared successfully');
-    }
-
-    private function is_file_locked($file)
-    {
-        $fp = @fopen($file, "r+");
-        if ($fp === false) return true;
-        $locked = !flock($fp, LOCK_EX | LOCK_NB);
-        fclose($fp);
-        return $locked;
-    }
-
-    /* ===================== Run (miz2prel/makeenv/verifier) ===================== */
-
-    private function streamSourceOutput($filePath)
-    {
-        $paths = $this->resolvePaths();
-        $workPath  = dirname(dirname($filePath));
-        $sharePath = $paths['share'];
-        putenv("MIZFILES={$sharePath}");
-
-        $exe = $this->findExe($paths['exe'], 'miz2prel');
-        if ($exe === null) {
-            echo "data: ERROR: miz2prel not found under {$paths['exe']} (or bin)\n\n"; @ob_flush(); @flush(); return;
+        try {
+            if (@file_put_contents($path, $job['content']) !== strlen($job['content'])) {
+                throw new RuntimeException('Cannot write Mizar article');
+            }
+            $paths = $this->resolvePaths();
+            putenv('MIZFILES=' . $paths['share']);
+            $relative = 'TEXT' . DIRECTORY_SEPARATOR . $name;
+            $tools = ['makeenv', 'verifier'];
+            if (!$view) $tools[] = 'miz2prel';
+            foreach ($tools as $tool) {
+                $args = $tool === 'verifier' ? ['-q', '-l', $relative] : [$relative];
+                if (!$this->runTool($paths, $work, $tool, $args, $path)) return false;
+            }
+            return true;
+        } finally {
+            if ($view) {
+                // Only remove files belonging to this randomly named request.
+                $prefix = substr($name, 0, -3);
+                foreach (new DirectoryIterator($text) as $entry) {
+                    if (strpos($entry->getFilename(), $prefix) === 0 && $entry->isFile()) {
+                        @unlink($entry->getPathname());
+                    }
+                }
+            }
+            if ($lock) fclose($lock);
         }
-
-        [$proc, $pipes] = $this->openProcess($exe, [$filePath], $workPath);
-        if (!$proc) { echo "data: ERROR: Failed to execute miz2prel.\n\n"; @ob_flush(); @flush(); return; }
-
-        while (($line = fgets($pipes[1])) !== false) { echo "data: " . $this->outUTF8($line) . "\n\n"; @ob_flush(); @flush(); }
-        fclose($pipes[1]);
-        while (($line = fgets($pipes[2])) !== false) { echo "data: ERROR: " . $this->outUTF8($line) . "\n\n"; @ob_flush(); @flush(); }
-        fclose($pipes[2]);
-        proc_close($proc);
-
-        $errFilename = str_replace('.miz', '.err', $filePath);
-        $this->handleCompilationErrors($errFilename, $sharePath . DIRECTORY_SEPARATOR . 'mizar.msg');
     }
 
-    private function streamViewCompileOutput($filePath)
+    private function runTool($paths, $work, $tool, $args, $path): bool
     {
-        $paths = $this->resolvePaths();
-        $workPath  = dirname(dirname($filePath));
-        $sharePath = $paths['share'];
-        putenv("MIZFILES={$sharePath}");
-
-        // makeenv
-        $makeenv = $this->findExe($paths['exe'], 'makeenv');
-        if ($makeenv === null) { echo "data: ERROR: makeenv not found under {$paths['exe']} (or bin)\n\n"; @ob_flush(); @flush(); return; }
-        [$proc, $pipes] = $this->openProcess($makeenv, [$filePath], $workPath);
-        if (!$proc) { echo "data: ERROR: Failed to execute makeenv.\n\n"; @ob_flush(); @flush(); return; }
-        while (($line = fgets($pipes[1])) !== false) { echo "data: " . $this->outUTF8($line) . "\n\n"; @ob_flush(); @flush(); }
+        $exe = $this->findExe($paths['exe'], $tool);
+        if (!$exe) throw new RuntimeException("$tool not found");
+        // Replace only the suffix. The parent directory can be named .mizar-work.
+        $err = substr($path, 0, -4) . '.err';
+        clearstatcache(true, $err);
+        if (is_file($err) && !@unlink($err)) {
+            throw new RuntimeException('Cannot reset diagnostic file');
+        }
+        [$proc, $pipes] = $this->openProcess($exe, $args, $work);
+        if (!$proc) throw new RuntimeException("Cannot start $tool");
+        while (($line = fgets($pipes[1])) !== false) {
+            // Keep only the final progress update on a terminal line.
+            $parts = explode("\r", rtrim($this->outUTF8($line), "\r\n"));
+            $line = end($parts);
+            echo "data: " . $line . "\n\n";
+            @ob_flush(); @flush();
+        }
         fclose($pipes[1]);
-        while (($line = fgets($pipes[2])) !== false) { echo "data: ERROR: " . $this->outUTF8($line) . "\n\n"; @ob_flush(); @flush(); }
-        fclose($pipes[2]);
-        proc_close($proc);
-
-        $errFilename = str_replace('.miz', '.err', $filePath);
-        if ($this->handleCompilationErrors($errFilename, $sharePath . DIRECTORY_SEPARATOR . 'mizar.msg')) return;
-
-        // verifier
-        $verifier = $this->findExe($paths['exe'], 'verifier');
-        if ($verifier === null) { echo "data: ERROR: verifier not found under {$paths['exe']} (or bin)\n\n"; @ob_flush(); @flush(); return; }
-        $rel = 'TEXT' . DIRECTORY_SEPARATOR . basename($filePath);
-        [$proc, $pipes] = $this->openProcess($verifier, ['-q','-l',$rel], $workPath);
-        if (!$proc) { echo "data: ERROR: Failed to execute verifier.\n\n"; @ob_flush(); @flush(); return; }
-        while (($line = fgets($pipes[1])) !== false) { echo "data: " . $this->outUTF8($line) . "\n\n"; @ob_flush(); @flush(); }
-        fclose($pipes[1]);
-        while (($line = fgets($pipes[2])) !== false) { echo "data: ERROR: " . $this->outUTF8($line) . "\n\n"; @ob_flush(); @flush(); }
-        fclose($pipes[2]);
-        proc_close($proc);
-
-        $this->handleCompilationErrors($errFilename, $sharePath . DIRECTORY_SEPARATOR . 'mizar.msg');
+        $status = proc_close($proc);
+        clearstatcache(true, $err);
+        if ($this->handleCompilationErrors($err, $paths['share'] . DIRECTORY_SEPARATOR . 'mizar.msg')) {
+            return false;
+        }
+        if ($status !== 0) throw new RuntimeException("$tool exited with status $status");
+        if ($tool === 'verifier' && !is_file($err)) {
+            throw new RuntimeException('Missing verifier diagnostic file');
+        }
+        return true;
     }
 
     /* ===================== Errors ===================== */
@@ -470,7 +432,11 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
     private function handleCompilationErrors($errFilename, $mizarMsgFilePath)
     {
         if (!file_exists($errFilename)) return false;
-        $errs = []; $lines = file($errFilename, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        $lines = @file($errFilename, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        if ($lines === false) throw new RuntimeException('Cannot read diagnostic file');
+        if (!$lines) return false;
+        $messages = $this->getMizarErrorMessages($mizarMsgFilePath);
+        $errs = [];
         foreach ($lines as $ln) {
             if (preg_match('/(\d+)\s+(\d+)\s+(\d+)/', $ln, $m)) {
                 $code = (int)$m[3];
@@ -478,17 +444,17 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
                     'code'    => $code,
                     'line'    => (int)$m[1],
                     'column'  => (int)$m[2],
-                    'message' => $this->getMizarErrorMessages($mizarMsgFilePath)[$code] ?? 'Unknown error'
+                    'message' => $messages[$code] ?? 'Unknown error'
                 ];
             }
         }
         if ($errs) {
             echo "event: compileErrors\n";
-            echo "data: " . json_encode($errs) . "\n\n";
+            echo "data: " . json_encode($errs, JSON_INVALID_UTF8_SUBSTITUTE) . "\n\n";
             @ob_flush(); @flush();
             return true;
         }
-        return false;
+        throw new RuntimeException('Unrecognized Mizar diagnostics');
     }
 
     private function sendAjaxResponse($success, $message, $data = '')

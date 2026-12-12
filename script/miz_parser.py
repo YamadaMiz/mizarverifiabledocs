@@ -12,6 +12,7 @@
 # --------------------------------------------------------------
 from __future__ import annotations
 import re
+from bisect import bisect_right
 import sys
 from pathlib import Path
 from typing import Iterable
@@ -32,24 +33,71 @@ COMMENT_RE   = re.compile(r"::.*?$", re.M)
 THEOREM_RE   = re.compile(r"\btheorem\b(?:\s+([A-Za-z0-9_]+)\s*:)?", re.I)
 DEF_HDR_RE   = re.compile(r"\bdefinition\b(?:\s+([A-Za-z0-9_]+)\s*:)?", re.I)
 
-# 行頭にある Def/Lm ラベル (  :Def1:  や  Def1:  )
-INLINE_HEAD_RE = re.compile(r"^[ \t]*:?\s*((?:Def|Lm)\d+)\s*:", re.I | re.M)
-
-# 行中に埋め込まれた :Def1: / :Lm3: など
-INLINE_INLINE_RE = re.compile(r":\s*((?:Def|Lm)\d+)\s*:", re.I)
-
-BY_RE   = re.compile(r"\bby\s+([^;]+);",   re.I | re.S)
-FROM_RE = re.compile(r"\bfrom\s+([^;]+);", re.I | re.S)
-
-# 〈記事:キーワード+番号〉も 1 トークン扱い
-LABEL_RE = re.compile(
-    r"[A-Z][A-Za-z0-9_]*:[A-Za-z0-9_]+\s*\d+"   #  TARSKI:def 1 など
-    r"|[A-Z][A-Za-z0-9_]*"                      #  単体記事名・内部ラベル
+# Labels in definitions can be descriptive (means :DefInvInv:).
+DEFINITION_LABEL = re.compile(
+    r"\b(?:means|equals)\s*:\s*([A-Za-z][A-Za-z0-9_]*)\s*:"
+    r"|:\s*((?:Def|Lm)[A-Za-z0-9_]*)\s*:"
+    r"|^[ \t]*((?:Def|Lm)\d+)\s*:", re.I | re.M
 )
+STRUCTURE = re.compile(r"\bstruct\s*(?:\([^)]*\)\s*)?([A-Za-z][A-Za-z0-9_]*)\s*\(#", re.I)
+REGISTRATION = re.compile(r"\bregistration\b", re.I)
+REFERENCE = re.compile(r"\b(?:by|from)\s+([^;]+);", re.I)
+TOKEN = re.compile(r"\b[A-Za-z][A-Za-z0-9_]*\b")
 
-FOLD_RE     = re.compile(r"^[A-Z](\d+)?$")          # A, A1 …（吸収対象）
-INTERNAL_RE = re.compile(r"^(?:Th\d+|Th_auto\d+|Def\d+|Def_auto\d+|Lm\d+)$")
-EXT_ART_RE  = re.compile(r"^[A-Z][A-Z0-9_]*$")
+# Simple, unconditional registrations for a named constant.
+IDENT = r"[A-Za-z][A-Za-z0-9_]*"
+ATTRIBUTE = r"(?:non\s+)?[A-Za-z][A-Za-z0-9_-]*"
+CLUSTER = re.compile(rf"\bcluster\s+({IDENT})\s*->\s*({ATTRIBUTE})\s*;")
+ATTRIBUTE_DEF = re.compile(
+    rf"\battr\s+({IDENT})\s+is\s+({ATTRIBUTE})\s+means\s*:\s*({IDENT})\s*:"
+    r"([^;]+);"
+)
+WITNESS = re.compile(
+    rf"\bex\s+({IDENT})\s+being\s+{IDENT}\s+st\s+\1\s+is\s+({ATTRIBUTE})"
+    rf"\s+proof\s+take\s+({IDENT})\s*;\s*thus\s+thesis\s*;"
+)
+COL_REG = "#26865c"
+
+
+def normalized(text):
+    return " ".join(text.split())
+
+
+def attribute_conditions(src):
+    """Recognize only conjunctions of attributes on the same variable."""
+    definitions = {}
+    for variable, attribute, label, expression in ATTRIBUTE_DEF.findall(src):
+        condition = re.compile(rf"{variable}\s+is\s+({ATTRIBUTE})")
+        parts = [condition.fullmatch(term.strip()) for term in expression.split("&")]
+        if all(parts):
+            definitions[label] = (normalized(attribute), [normalized(p[1]) for p in parts])
+    return definitions
+
+
+def link_registrations(graph, bodies, definitions):
+    # Only earlier registrations for the exact witness may justify a use.
+    known = {}
+    for name, body in bodies:
+        node = graph.nodes[name]
+        if "subject" in node:
+            subject = node["subject"]
+            attribute = node["attribute"]
+            for label in list(graph.predecessors(name)):
+                if label not in definitions:
+                    continue
+                target, conditions = definitions[label]
+                if target == attribute:
+                    for condition in conditions:
+                        source = known.get((subject, condition))
+                        if source and not graph.has_edge(source, name):
+                            graph.add_edge(source, name, style="dashed")
+            known[subject, attribute] = name
+        elif node["color"] in (COL_TH, COL_AUTO):
+            witness = WITNESS.search(body)
+            if witness:
+                source = known.get((witness[3], normalized(witness[2])))
+                if source:
+                    graph.add_edge(source, name, style="dashed")
 
 
 # ─── environ から外部アーティクル抽出 ────────────────
@@ -62,122 +110,89 @@ def externals(txt: str) -> set[str]:
 def parse_mizar(path: Path) -> nx.DiGraph:
     src = COMMENT_RE.sub("", path.read_text(encoding="utf-8", errors="ignore"))
     ext_art = externals(src)
+    # Removing comments preserves newlines and CodeMirror line numbers.
+    starts = [0] + [m.end() for m in re.finditer(r"\n", src)]
 
-    #―― theorem：明示番号を把握して auto 番衝突を防ぐ ―――――――――――
-    explicit_nums, th_matches = set(), []
-    for m in THEOREM_RE.finditer(src):
-        th_matches.append(m)
-        if m.group(1) and m.group(1).startswith("Th") and m.group(1)[2:].isdigit():
-            explicit_nums.add(int(m.group(1)[2:]))
+    # Split at declarations so a registration's proof cannot be attributed
+    # to the preceding theorem. Process implicit references after citations.
+    headers = []
+    for kind, pattern in [('th', THEOREM_RE), ('def', DEF_HDR_RE), ('registration', REGISTRATION)]:
+        headers.extend((match.start(), kind, match) for match in pattern.finditer(src))
+    headers.sort(key=lambda item: item[0])
+    occupied = {match.group(1) for _, kind, match in headers if kind != 'registration'}
+    labels = list(DEFINITION_LABEL.finditer(src))
+    occupied.update(match.group(match.lastindex) for match in labels)
+    occupied.update(STRUCTURE.findall(src))
+    counters = {'Def': 0, 'Th': 0}
 
-    entries, inline_taken = [], set()
-    th_auto_i = def_auto_i = 1
+    def automatic(prefix):
+        while True:
+            counters[prefix] += 1
+            name = f"{prefix}_auto{counters[prefix]}"
+            if name not in occupied and prefix + str(counters[prefix]) not in occupied:
+                return name
 
-    #── theorem ブロック登録 ──────────────────────────
-    for m in th_matches:
-        if m.group(1):                              # 明示ラベル
-            lbl, kind = m.group(1), "th"
-        else:                                       # auto 採番
-            while th_auto_i in explicit_nums:
-                th_auto_i += 1
-            lbl, kind = f"Th_auto{th_auto_i}", "th_auto"
-            th_auto_i += 1
-        entries.append(dict(start=m.start(), end=m.end(), label=lbl, kind=kind))
+    markers = []
+    registrations = {}
+    for i, (start, kind, header) in enumerate(headers):
+        stop = headers[i + 1][0] if i + 1 < len(headers) else len(src)
+        if kind == 'registration':
+            markers.append((start, None, None))
+            for cluster in CLUSTER.finditer(src, header.end(), stop):
+                key = f"Reg_{cluster.start()}"
+                while key in occupied:
+                    key += "_"
+                registrations[key] = (cluster[1], normalized(cluster[2]))
+                markers.append((cluster.start(), key, COL_REG))
+        elif kind == 'th':
+            name = header.group(1)
+            markers.append((start, name or automatic('Th'), COL_TH if name else COL_AUTO))
+        else:
+            # Leave subsequent free-standing lemmas outside the definition.
+            end = re.search(r'^end\s*;', src[header.end():stop], re.M)
+            limit = header.end() + end.end() if end else stop
+            named = bool(header.group(1) or DEFINITION_LABEL.search(src, header.end(), limit))
+            if header.group(1):
+                markers.append((start, header.group(1), COL_DEF))
+            structure = STRUCTURE.search(src, header.end(), limit)
+            if structure:
+                markers.append((start, structure.group(1), COL_DEF))
+            elif not named:
+                markers.append((start, automatic('Def'), COL_DEF))
+            elif not header.group(1):
+                markers.append((start, None, None))
 
-    #── definition ヘッダ処理 ─────────────────────────
-    for m in DEF_HDR_RE.finditer(src):
-        hdr_s, hdr_e = m.span()
-        # ブロック終端＝次 the/def 手前
-        nxt_th  = THEOREM_RE.search(src, hdr_e)
-        nxt_def = DEF_HDR_RE.search(src, hdr_e + 1)
-        blk_end = min(nxt_th.start()  if nxt_th  else len(src),
-                      nxt_def.start() if nxt_def else len(src))
+    for match in labels:
+        name = match.group(match.lastindex)
+        color = COL_LM if name.lower().startswith('lm') else COL_DEF
+        markers.append((match.start(), name, color))
+    markers.sort(key=lambda item: item[0])
 
-        # --- 行頭ラベル ---
-        for im in INLINE_HEAD_RE.finditer(src[hdr_e:blk_end]):
-            abs_pos = hdr_e + im.start()
-            lbl     = im.group(1)
-            inline_taken.add(abs_pos)
-            kind = "lemma" if lbl.lower().startswith("lm") else "def"
-            entries.append(dict(start=abs_pos, end=abs_pos, label=lbl, kind=kind))
-
-        # --- 行中ラベル ---
-        for jm in INLINE_INLINE_RE.finditer(src[hdr_e:blk_end]):
-            abs_pos = hdr_e + jm.start()
-            if abs_pos in inline_taken:             # 行頭と重複しないように
-                continue
-            lbl  = jm.group(1)
-            inline_taken.add(abs_pos)
-            kind = "lemma" if lbl.lower().startswith("lm") else "def"
-            entries.append(dict(start=abs_pos, end=abs_pos, label=lbl, kind=kind))
-
-        # ヘッダに固有ラベルが無ければ auto 付与
-        if not any(hdr_s <= e["start"] < hdr_e for e in entries):
-            lbl = f"Def_auto{def_auto_i}"
-            def_auto_i += 1
-            entries.append(dict(start=hdr_s, end=hdr_e, label=lbl, kind="def"))
-
-    #── ファイル行頭の Def/Lm (未登録) ─────────────────
-    for m in INLINE_HEAD_RE.finditer(src):
-        if m.start() in inline_taken:
+    graph = nx.DiGraph()
+    bodies = []
+    for i, (start, name, color) in enumerate(markers):
+        if name is None:
             continue
-        lbl  = m.group(1)
-        kind = "lemma" if lbl.lower().startswith("lm") else "def"
-        entries.append(dict(start=m.start(), end=m.end(), label=lbl, kind=kind))
-        inline_taken.add(m.start())
-
-    # 行中 :DefN: / :LmN: (未登録)
-    for m in INLINE_INLINE_RE.finditer(src):
-        if m.start() in inline_taken:
-            continue
-        lbl  = m.group(1)
-        kind = "lemma" if lbl.lower().startswith("lm") else "def"
-        entries.append(dict(start=m.start(), end=m.end(), label=lbl, kind=kind))
-
-    #―― 時系列順 & ラベル集合 ―――――――――――――――――――――――
-    entries.sort(key=lambda d: d["start"])
-    internal_labels = {e["label"] for e in entries}
-
-    #―― グラフ (ノード) ―――――――――――――――――――――――――――
-    G = nx.DiGraph()
-    color_of = {"th": COL_TH, "th_auto": COL_AUTO, "def": COL_DEF, "lemma": COL_LM}
-    for e in entries:
-        G.add_node(e["label"], color=color_of[e["kind"]], label=e["label"])
-
-    #―― 参照エッジ解析 ―――――――――――――――――――――――――
-    for idx, blk in enumerate(entries):
-        parent = blk["label"]
-        body = src[
-            blk["end"]:
-            entries[idx + 1]["start"] if idx + 1 < len(entries) else len(src)
-        ]
-
-        refs: set[str] = set()
-        for seg in BY_RE.findall(body) + FROM_RE.findall(body):
-            for tok in LABEL_RE.findall(seg):
-                tok = tok.rstrip()
-                if FOLD_RE.fullmatch(tok):
+        stop = markers[i + 1][0] if i + 1 < len(markers) else len(src)
+        body = src[start:stop]
+        bodies.append((name, body))
+        if name in registrations:
+            subject, attribute = registrations[name]
+            graph.add_node(name, label=subject + r"\n" + attribute, color=color,
+                           subject=subject, attribute=attribute)
+        else:
+            graph.add_node(name, label=name, color=color)
+        graph.nodes[name]["source_line"] = bisect_right(starts, start)
+        for citation in REFERENCE.findall(body):
+            for token in TOKEN.findall(citation):
+                if token == name:
                     continue
-
-                # ------------ 内部ラベル ------------
-                if tok in internal_labels and INTERNAL_RE.fullmatch(tok):
-                    refs.add(tok)
-                    continue
-
-                # ------------ 外部参照 ------------
-                art = tok.split(":")[0]              # “XBOOLE_0:7” → “XBOOLE_0”
-                if art in ext_art:
-                    refs.add(art)                    # 番号無視で記事名だけ追加
-                    continue
-
-        refs.discard(parent)
-        for r in refs:
-            if r not in G:
-                col = COL_EXT if r in ext_art else COL_TH
-                G.add_node(r, color=col, label=r)
-            G.add_edge(r, parent)
-
-    return G
+                if token in ext_art and token not in graph:
+                    graph.add_node(token, label=token, color=COL_EXT)
+                if token in graph:
+                    graph.add_edge(token, name)
+    link_registrations(graph, bodies, attribute_conditions(src))
+    return graph
 
 
 # ─── 可視化 (HTML) ─────────────────────────────────
