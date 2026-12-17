@@ -12,3 +12,12 @@ $conf['mizar_exe_dir']   = '/usr/local/bin/';
 
 /* Python 実行パス（空ならシステム PATH の python を使用） */
 $conf['py_cmd'] = '';  // 例 "C:\\venvs\\mizar\\Scripts\\python.exe"
+
+$conf['max_parallel'] = 2;
+$conf['max_wait'] = 30;
+$conf['max_runtime'] = 60;
+
+$conf['resource_limits'] = 1;
+$conf['cpu_percent'] = 80;
+$conf['memory_mib'] = 512;
+$conf['requests_per_minute'] = 30;

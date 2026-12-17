@@ -49,14 +49,14 @@ class syntax_plugin_mizarverifiabledocs extends \dokuwiki\Extension\SyntaxPlugin
             $renderer->doc .= '<button class="copy-button" data-mizarid="' . $mizarId . '">Copy</button>';
             $renderer->doc .= '<button id="resetButton' . $mizarId . '" class="reset-button">Reset</button>';
             $renderer->doc .= '<button id="editButton' . $mizarId . '" class="edit-button">Edit</button>';
-            $renderer->doc .= '<button id="compileButton' . $mizarId . '" class="compile-button">Compile</button>';
+            $renderer->doc .= '<button id="compileButton' . $mizarId . '" class="compile-button" type="button">Verify to Here</button>';
             $renderer->doc .= '<button id="hideButton' . $mizarId . '" class="hide-button">Hide</button>';
-            $renderer->doc .= '<button id="graphButton' . $mizarId . '" class="graph-button">Graph</button>';   // ★追加
+            $renderer->doc .= '<button id="graphButton' . $mizarId . '" class="graph-button" type="button">Dependencies</button>';
             $renderer->doc .= '<button id="showButton' . $mizarId . '" class="show-button">Show</button>';
 
             $renderer->doc .= '<dt>'
                 . '<a href="#" onclick="createMizarFile(\'' . $filename . '\'); return false;" '
-                . ' title="クリックしてコンテンツをダウンロード" class="file-download">'
+                . ' title="View or download the entire article" class="file-download">'
                 . $filename. '(' . $blockNumber . ') '
                 . '</a>'
                 . '</dt>';
@@ -64,7 +64,7 @@ class syntax_plugin_mizarverifiabledocs extends \dokuwiki\Extension\SyntaxPlugin
             $renderer->doc .= '<dd><div class="editor-container" data-content="' . htmlspecialchars($content) . '"></div></dd>';
             $renderer->doc .= '</dl>';
             $renderer->doc .= '<div id="output' . $mizarId . '" class="output"></div>';
-            $renderer->doc .= '<script type="module" src="' . DOKU_BASE . 'lib/plugins/mizarverifiabledocs/dist/script.js?v=check025rc2"></script>';
+            $renderer->doc .= '<script type="module" src="' . DOKU_BASE . 'lib/plugins/mizarverifiabledocs/dist/script.js?v=verify026rc16"></script>';
             $renderer->doc .= '</div>';
         } else {
             $renderer->doc .= "<mizar $filename>$content</mizar>";

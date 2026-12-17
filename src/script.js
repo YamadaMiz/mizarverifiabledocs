@@ -4,7 +4,7 @@
 
 // 必要なモジュールをインポート
 import { EditorState, Compartment, StateEffect, StateField, RangeSetBuilder } from "@codemirror/state";
-import { EditorView, lineNumbers, showPanel, Decoration, ViewPlugin, keymap } from "@codemirror/view";
+import { EditorView, lineNumbers, Decoration, ViewPlugin, keymap } from "@codemirror/view";
 import { defaultKeymap, insertNewlineAndIndent } from "@codemirror/commands";
 import {
   LRLanguage,
@@ -15,6 +15,8 @@ import {
   foldNodeProp,
   foldInside,
   foldGutter,
+  foldService,
+  foldEffect,
   unfoldEffect,
   foldedRanges,
   foldKeymap,
@@ -57,7 +59,6 @@ let parserWithMetadata = parser.configure({
     highlighting,
     foldNodeProp.add({
       DefinitionBlock: foldInside,
-      Proof: foldInside,
       NowBlock: foldInside,
       HerebyBlock: foldInside,
     }),
@@ -189,22 +190,336 @@ const errorDecorationsField = StateField.define({
 // -----------------------------
 // Hide/Show 関連
 // -----------------------------
-const ui = (en, ja) => /^ja(?:-|$)/i.test(document.documentElement.lang) ? ja : en;
+const ui = window.mizarUiText || ((en, ja) => /^ja(?:-|$)/i.test(document.documentElement.lang) ? ja : en);
+const editorPhrases = EditorState.phrases.of(ui({}, {
+  "Fold line": "折りたたむ",
+  "Unfold line": "展開する",
+  "folded code": "折りたたまれたコード",
+  "unfold": "展開する",
+  "Folded lines": "折りたたんだ行",
+  "Unfolded lines": "展開した行",
+  "to": "～",
+  "Selection deleted": "選択範囲を削除しました",
+  "Control character": "制御文字",
+  "close": "閉じる"
+}));
 
-function toggleMizarEditor(wrapper, hide) {
-  const elementsToToggle = wrapper.querySelectorAll(
-    ".editor-container, .copy-button, .edit-button, .reset-button, .compile-button"
-  );
-  elementsToToggle.forEach((el) => {
-    if (hide && el.dataset.mizarDisplay === undefined) {
-      el.dataset.mizarDisplay = el.style.display;
-      el.style.display = "none";
-    } else if (!hide && el.dataset.mizarDisplay !== undefined) {
-      el.style.display = el.dataset.mizarDisplay;
-      delete el.dataset.mizarDisplay;
+// Index complete proofs in a single CodeMirror document, including offscreen
+// lines. Each case, suppose, now and hereby has its own "end". The editor's
+// highlighting grammar does not model all of those as nested blocks.
+function indexProofs(doc) {
+  const ranges = [];
+  const byLine = new Map();
+  const stack = [];
+  const tokens = /::[^\n]*|@?[A-Za-z_][A-Za-z_0-9']*/g;
+  for (const token of doc.toString().matchAll(tokens)) {
+    const word = token[0];
+    if (word === "proof" || word === "@proof") {
+      stack.push(token.index + word.length);
+    } else if (stack.length) {
+      if (word === "case" || word === "suppose" || word === "now" || word === "hereby") {
+        stack.push(null);
+      } else if (word === "end") {
+        const from = stack.pop();
+        if (from === null || from >= token.index) continue;
+        const range = {from, to: token.index};
+        ranges.push({range, outer: stack.length === 0});
+        const line = doc.lineAt(from).from;
+        if (!byLine.has(line) || byLine.get(line).from > from) byLine.set(line, range);
+      } else if (/^(theorem|definition|registration|notation|scheme|begin)$/.test(word)) {
+        // An unfinished proof being edited must never swallow the next item.
+        stack.length = 0;
+      }
+    }
+  }
+  return {ranges, byLine};
+}
+
+const proofIndex = StateField.define({
+  create: state => indexProofs(state.doc),
+  update: (value, tr) => tr.docChanged ? indexProofs(tr.newDoc) : value
+});
+const proofGutter = foldService.of((state, start) => state.field(proofIndex).byLine.get(start) || null);
+
+// Share native CodeMirror folds with the gutter. Open a proof as a whole,
+// leaving any separately folded definition, now or hereby block untouched.
+function proofActions() {
+  const collapse = [], expand = [];
+  for (const id of editorOrder) {
+    const view = editors[id];
+    const {state} = view;
+    const {ranges} = state.field(proofIndex);
+    if (!ranges.length) continue;
+    const closed = new Map();
+    foldedRanges(state).between(0, state.doc.length, (from, to) => { closed.set(from, to); });
+    const open = [], folded = [];
+    for (const {range, outer} of ranges) {
+      if (closed.get(range.from) === range.to) folded.push(range);
+      else if (outer) open.push(range);
+    }
+    if (open.length) collapse.push({view, ranges: open});
+    if (folded.length) expand.push({view, ranges: folded});
+  }
+  return {collapse, expand};
+}
+
+let proofRefreshPending = false;
+function refreshProofControls() {
+  if (proofRefreshPending) return;
+  proofRefreshPending = true;
+  queueMicrotask(() => {
+    proofRefreshPending = false;
+    const collapse = document.getElementById("mizarCollapseProofs");
+    const expand = document.getElementById("mizarExpandProofs");
+    if (!collapse || !expand) return;
+    const actions = proofActions();
+    collapse.hidden = !actions.collapse.length;
+    expand.hidden = !actions.expand.length;
+  });
+}
+
+function proofButton(id, label, action, effect) {
+  const button = document.createElement("button");
+  button.id = id;
+  button.type = "button";
+  button.className = "mizar-proof-button";
+  button.textContent = label;
+  button.hidden = true;
+  button.addEventListener("click", () => {
+    hidePreview();
+    const focused = document.activeElement === button;
+    for (const {view, ranges} of proofActions()[action]) {
+      view.dispatch({effects: ranges.map(range => effect.of(range))});
+    }
+    if (focused) queueMicrotask(() => {
+      if (button.hidden) button.parentElement.querySelector(".mizar-proof-button:not([hidden])")?.focus({preventScroll:true});
+    });
+  });
+  return button;
+}
+
+// Local theorem and definition previews. Positions use CodeMirror's UTF-16 offsets.
+// Only resolve unambiguous references to earlier declarations in this article.
+const localDeclarations = new Map();
+const referenceMarks = StateEffect.define();
+const referenceField = StateField.define({
+  create: () => Decoration.none,
+  update(value, tr) {
+    if (tr.docChanged) return Decoration.none;
+    for (const effect of tr.effects) if (effect.is(referenceMarks)) return effect.value;
+    return value;
+  },
+  provide: field => EditorView.decorations.from(field)
+});
+
+function previewText(source) {
+  const rows = source.replace(/[ \t]+$/gm, "").split("\n").filter(row => row.trim());
+  if (!rows.length) return "";
+  const indent = rows.reduce((min, row) => Math.min(min, row.search(/\S/)), Infinity);
+  return rows.map(row => row.slice(indent)).join("\n");
+}
+
+// A definition may contain several declarations. Include the parameters in
+// scope, but stop before any correctness conditions and their proofs.
+function* namedDefinitions(code) {
+  let start = -1;
+  let context = "";
+  // The MML also uses the literal operator ';' (e.g. TURING_1).
+  for (const token of code.matchAll(/\bdefinition\b|';'|;/g)) {
+    if (token[0] === "definition") {
+      start = token.index + token[0].length;
+      context = "";
+      continue;
+    }
+    if (start < 0 || token[0] !== ";") continue;
+    const offset = start;
+    start = token.index + 1;
+    const statement = code.slice(offset, start);
+    if (/^\s*(?:let|assume)\s/.test(statement)) {
+      context += statement;
+      continue;
+    }
+    if (!/^\s*(?:redefine\s+)?(?:attr|func|mode|pred)\s/.test(statement)) {
+      context = "";
+      continue;
+    }
+    const label = /\b(?:means|equals)\s*:\s*([A-Za-z_][A-Za-z_0-9']*)\s*:/.exec(statement);
+    if (!label) continue;
+    const body = statement.slice(label.index + label[0].length, -1);
+    if (!body.trim() || /\b(?:end|proof|theorem|registration)\b/.test(body)) continue;
+    // The graph parser also locates a definition at "means" or "equals".
+    yield {kind: "definition", name: label[1], start: offset + label.index,
+      end: token.index, text: previewText(context + statement)};
+  }
+}
+
+function* namedTheorems(code) {
+  const header = /\btheorem\s+([A-Za-z_][A-Za-z_0-9']*)\s*:/g;
+  const stop = /@?\b(?:proof|by|from|theorem|definition|registration|end)\b|;/g;
+  for (const match of code.matchAll(header)) {
+    const from = match.index + match[0].length;
+    stop.lastIndex = from;
+    const end = stop.exec(code);
+    if (!end || !["proof", "@proof", "by", "from", ";"].includes(end[0])) continue;
+    const text = previewText(code.slice(from, end.index));
+    if (text) yield {kind: "theorem", name: match[1], start: match.index, end: end.index, text};
+  }
+}
+
+function indexLocalReferences() {
+  hidePreview();
+  localDeclarations.clear();
+  let line = 1;
+  const blocks = editorOrder.map((id, index) => {
+    const view = editors[id];
+    const doc = view.state.doc;
+    const code = doc.toString().replace(/::[^\n]*/g, comment => " ".repeat(comment.length));
+    const first = line;
+    line += doc.lines;
+    for (const item of [...namedTheorems(code), ...namedDefinitions(code)]) {
+      const line = first + doc.lineAt(item.start).number - 1;
+      localDeclarations.set(item.name, localDeclarations.has(item.name) ? null : {...item, index, line});
+    }
+    return {view, code, index, first};
+  });
+  for (const {view, code, index, first} of blocks) {
+    const ranges = [];
+    const citations = /\b(?:by\s+|from\s+[A-Za-z_][A-Za-z_0-9']*\s*\()([^;]*);/g;
+    for (const match of code.matchAll(citations)) {
+      const offset = match.index + match[0].length - match[1].length - 1;
+      for (const ref of match[1].matchAll(/(?:^|,)\s*([A-Za-z_][A-Za-z_0-9']*)(?=\s*(?:,|\)|$))/g)) {
+        const name = ref[1];
+        const item = localDeclarations.get(name);
+        const pos = offset + ref.index + ref[0].length - name.length;
+        if (!item || item.index > index || (item.index === index && pos <= item.end)) continue;
+        const origin = first + view.state.doc.lineAt(pos).number - 1;
+        ranges.push(Decoration.mark({class: `mizar-local-ref mizar-${item.kind}-ref`, attributes: {
+          [`data-mizar-${item.kind}`]: name, "data-origin-line": String(origin),
+          "role": "link", "tabindex": "0",
+          "aria-label": name + ui(" — Go to line " + item.line, " — " + item.line + " 行目へ移動")
+        }}).range(pos, pos + name.length));
+      }
+    }
+    if (ranges.length || view.state.field(referenceField).size) {
+      view.dispatch({effects: referenceMarks.of(Decoration.set(ranges, true))});
+    }
+  }
+}
+
+let refreshScheduled = false;
+function refreshLocalReferences() {
+  hidePreview();
+  if (refreshScheduled) return;
+  refreshScheduled = true;
+  queueMicrotask(() => {
+    refreshScheduled = false;
+    indexLocalReferences();
+  });
+}
+
+let preview = null;
+let previewTimer;
+function hidePreview() {
+  clearTimeout(previewTimer);
+  if (!preview) return;
+  preview.node.removeAttribute("aria-describedby");
+  preview.box.remove();
+  preview = null;
+}
+
+function showPreview(node) {
+  clearTimeout(previewTimer);
+  if (preview?.node === node) return;
+  hidePreview();
+  const item = localDeclarations.get(node.dataset.mizarDefinition ?? node.dataset.mizarTheorem);
+  if (!item || !node.isConnected) return;
+  const box = document.createElement("div");
+  box.id = "mizar-theorem-preview";
+  box.setAttribute("role", "tooltip");
+  const header = document.createElement("div");
+  const name = document.createElement("strong");
+  name.textContent = item.name;
+  const line = document.createElement("span");
+  line.textContent = ui("Line " + item.line, item.line + " 行目");
+  header.append(name, line);
+  const statement = document.createElement("pre");
+  statement.textContent = item.text;
+  const hint = document.createElement("small");
+  const editing = node.closest('[contenteditable="true"]');
+  const destination = item.kind === "definition" ? ui("the definition", "定義") : ui("the theorem", "定理");
+  hint.textContent = editing
+    ? ui(`Ctrl / ⌘ + click to jump to ${destination}`, `Ctrl / ⌘ ＋ クリックで${destination}へ移動`)
+    : ui(`Click to jump to ${destination}`, `クリックで${destination}へ移動`);
+  box.append(header, statement, hint);
+  document.body.append(box);
+  node.setAttribute("aria-describedby", box.id);
+  preview = {node, box};
+  const r = node.getBoundingClientRect();
+  const w = document.documentElement.clientWidth;
+  const h = document.documentElement.clientHeight;
+  const gap = 8;
+  const left = Math.min(w - box.offsetWidth - gap, r.left);
+  box.style.left = Math.max(gap, left) + "px";
+  const below = h - r.bottom;
+  const above = r.top;
+  const onTop = below < box.offsetHeight + 2 * gap && above > below;
+  box.style.maxHeight = Math.max(64, (onTop ? above : below) - 2 * gap) + "px";
+  box.style.top = (onTop ? r.top - box.offsetHeight - gap : r.bottom + gap) + "px";
+  box.onmouseenter = () => clearTimeout(previewTimer);
+  box.onmouseleave = hidePreview;
+}
+
+function installReferenceLinks() {
+  const target = event => event.target.closest?.(".mizarWrapper [data-mizar-theorem], .mizarWrapper [data-mizar-definition]");
+  document.addEventListener("mouseover", event => {
+    const node = target(event);
+    if (!node || node.contains(event.relatedTarget)) return;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => showPreview(node), 140);
+  });
+  document.addEventListener("mouseout", event => {
+    const node = target(event);
+    if (!node || node.contains(event.relatedTarget)) return;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(hidePreview, 180);
+  });
+  document.addEventListener("focusin", event => {
+    const node = target(event);
+    if (node) {
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(() => showPreview(node), 60);
     }
   });
+  document.addEventListener("focusout", event => { if (target(event)) hidePreview(); });
+  window.addEventListener("resize", hidePreview);
+  document.addEventListener("scroll", event => {
+    if (preview && !preview.box.contains(event.target)) hidePreview();
+  }, true);
+  function follow(event) {
+    const node = target(event);
+    if (!node?.classList.contains("mizar-local-ref")) return;
+    if (event.type === "click" && node.closest('[contenteditable="true"]') &&
+        !event.ctrlKey && !event.metaKey) return;
+    if (event.type === "click" && !window.getSelection().isCollapsed) return;
+    const item = localDeclarations.get(node.dataset.mizarDefinition ?? node.dataset.mizarTheorem);
+    if (!item) return;
+    event.preventDefault();
+    jumpToSource(node, item.line, Number(node.dataset.originLine));
+  }
+  document.addEventListener("click", follow);
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape") hidePreview();
+    // CodeMirror also binds Enter. Don't let its editor keymap change the
+    // article when a reader is using the keyboard on a focused reference.
+    if (!target(event)?.classList.contains("mizar-local-ref")) return;
+    event.stopPropagation();
+    if (event.key === "Enter") follow(event);
+  }, true);
+}
 
+function toggleMizarEditor(wrapper, hide) {
+  hidePreview();
+  wrapper.classList.toggle("mizar-collapsed", hide);
   const hideButton = wrapper.querySelector(".hide-button");
   const showButton = wrapper.querySelector(".show-button");
   if (hideButton && showButton) {
@@ -227,8 +542,8 @@ document.addEventListener(
       return;
     }
 
-    const labels = {Copy:"コピー", Edit:"編集", Reset:"リセット", Compile:"検証",
-      Hide:"隠す", Show:"表示", Graph:"グラフ", "Hide All":"すべて隠す",
+    const labels = {Copy:"コピー", Edit:"編集", Reset:"リセット", Compile:"ここまで検証",
+      Hide:"隠す", Show:"表示", "Hide All":"すべて隠す",
       "Show All":"すべて表示", "Reset All":"すべてリセット"};
     document.querySelectorAll(".mizarWrapper button, .hideAllContainer button").forEach(button => {
       const en = button.textContent.trim();
@@ -236,10 +551,15 @@ document.addEventListener(
     });
     wrappers.forEach((block) => {
       const mizarId = block.id.replace("mizarBlock", "");
+      const file = block.querySelector(".file-download");
+      if (file) file.title = ui("View or download the entire article", "記事全体を表示・ダウンロード");
       if (!block.querySelector(".editor-container").firstChild) {
         setupMizarBlock(block, mizarId);
       }
     });
+
+    indexLocalReferences();
+    installReferenceLinks();
 
     // Hide/Show ボタン
     const hideButtons = document.querySelectorAll(".hide-button");
@@ -264,6 +584,28 @@ document.addEventListener(
     const hideAllButton = document.getElementById("hideAllButton");
     const showAllButton = document.getElementById("showAllButton");
     const resetAllButton = document.getElementById("resetAllButton");
+
+    const toolbar = hideAllButton?.parentNode || document.createElement("div");
+    if (!hideAllButton) {
+      toolbar.className = "hideAllContainer";
+      wrappers[0].before(toolbar);
+    }
+    const verifyAll = document.createElement("button");
+    verifyAll.id = "mizarVerifyAll";
+    verifyAll.type = "button";
+    verifyAll.textContent = ui("Verify All", "記事全体を検証");
+    toolbar.prepend(verifyAll);
+    verifyAll.after(
+      proofButton("mizarCollapseProofs", ui("Collapse All Proofs", "証明をすべて折りたたむ"), "collapse", foldEffect),
+      proofButton("mizarExpandProofs", ui("Expand All Proofs", "証明をすべて展開する"), "expand", unfoldEffect)
+    );
+    installArticleStatus(verifyAll);
+    refreshProofControls();
+    if (Number(toolbar.dataset.mizarVersion) > 0 && window.JSINFO?.ACT === "show") {
+      addZipDownload(toolbar);
+    }
+    const last = wrappers[wrappers.length - 1];
+    verifyAll.addEventListener("click", () => verifyThrough(last, toolbar));
 
     if (hideAllButton && showAllButton) {
       hideAllButton.addEventListener("click", (e) => {
@@ -298,6 +640,9 @@ document.addEventListener(
             resetBtn.click();
           }
         });
+        // An explicit reset of the whole article also clears unchanged prefixes.
+        invalidateFrom(0);
+        redrawDiagnostics();
         e.target.blur();
       });
     }
@@ -306,22 +651,79 @@ document.addEventListener(
 );
 
 // -----------------------------
-// エラー表示パネル
-// -----------------------------
-const toggleErrorPanel = StateEffect.define();
-const errorPanelState = StateField.define({
-  create: () => null,
-  update(value, tr) {
-    for (let e of tr.effects) {
-      if (e.is(toggleErrorPanel)) value = e.value;
-    }
-    return value;
-  },
-  provide: (f) => showPanel.from(f, (val) => (val ? createPanel(val) : null)),
-});
+// Store each result against the last block included in that verification.
+const results = new Map();
+const pending = new Set();
+const modified = new Set();
 
-function createPanel(dom) {
-  return () => ({ dom });
+// Only a check through the last block covers the whole article. Partial
+// checks retain their own scoped panels, even during a full verification.
+const stateLabels = {
+  unverified: ui("Unverified", "未検証"),
+  modified: ui("Modified", "変更あり"),
+  verifying: ui("Verifying…", "検証中…"),
+  verified: ui("Verified", "検証済み"),
+  failed: ui("Failed", "検証失敗"),
+  incomplete: ui("Incomplete", "検証未完了")
+};
+const articleStatus = document.createElement("span");
+const floatingStatus = document.createElement("span");
+
+function installArticleStatus(button) {
+  articleStatus.id = "mizarArticleStatus";
+  articleStatus.className = "mizar-status";
+  articleStatus.setAttribute("role", "status");
+  articleStatus.setAttribute("aria-atomic", "true");
+  button.after(articleStatus);
+  // Leave the original in the layout so pinning the readout never moves the controls.
+  if (window.IntersectionObserver) {
+    floatingStatus.className = "mizar-status mizar-floating-status";
+    floatingStatus.hidden = true;
+    floatingStatus.setAttribute("aria-hidden", "true");
+    document.body.append(floatingStatus);
+    new IntersectionObserver(([entry]) => {
+      floatingStatus.hidden = entry.isIntersecting || entry.boundingClientRect.bottom > 0;
+    }).observe(articleStatus);
+  }
+  refreshArticleStatus();
+}
+
+function refreshArticleStatus() {
+  const full = results.get(editorOrder.length - 1);
+  const state = full?.state || (modified.size ? "modified" : "unverified");
+  const temporary = full?.temporary ? ui("Temporary edit · ", "一時編集版　") : "";
+  const text = temporary + stateLabels[state];
+  const revision = full?.panel.querySelector(".mizar-revision") || articleStatus.parentNode?.dataset.mizarRevisionDate;
+  const scope = revision ? ui("Past revision · Entire article", "過去版・記事全体") : ui("Entire article", "記事全体");
+  const description = scope + ui(" · ", "　") + text;
+  if (articleStatus.title === description) return;
+  articleStatus.dataset.state = floatingStatus.dataset.state = state;
+  articleStatus.textContent = text;
+  articleStatus.title = description;
+  articleStatus.setAttribute("aria-label", description);
+  floatingStatus.textContent = description;
+}
+
+function redrawDiagnostics() {
+  for (const id of editorOrder) {
+    const target = editors[id];
+    const marks = [];
+    for (const result of results.values()) {
+      if (result.marks.has(target)) marks.push(...result.marks.get(target));
+    }
+    if (marks.length || target.state.field(errorDecorationsField).size) {
+      target.dispatch({effects: errorDecorationEffect.of(marks)});
+    }
+  }
+}
+
+function invalidateFrom(first) {
+  for (const [index, result] of results) {
+    if (index < first) continue;
+    result.panel.remove();
+    results.delete(index);
+  }
+  refreshArticleStatus();
 }
 
 function calculateStartLineNumber(targetMizarId) {
@@ -384,6 +786,9 @@ function setupMizarBlock(mizarBlock, mizarId) {
     state: EditorState.create({
       doc: decodedContent,
       extensions: [
+        editorPhrases,
+        proofIndex,
+        proofGutter,
         lineNumberConfig.of(
           lineNumbers({
             formatNumber: (number) =>
@@ -397,26 +802,31 @@ function setupMizarBlock(mizarBlock, mizarId) {
         keymap.of(myKeymap), // ← キーマップを登録
         bracketHighlighter(),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
+          if (update.docChanged || foldedRanges(update.startState) !== foldedRanges(update.state)) {
+            refreshProofControls();
+          }
+          if (update.docChanged && !update.startState.doc.eq(update.state.doc)) {
+            if (update.state.doc.eq(initialDoc)) modified.delete(mizarId);
+            else modified.add(mizarId);
+            const first = editorOrder.indexOf(mizarId);
+            invalidateFrom(first);
+            refreshLocalReferences();
             queueMicrotask(() => {
               adjustLineNumbersForAllEditors();
               clearJump();
-              for (const id of editorOrder.slice(editorOrder.indexOf(mizarId))) {
-                const view = editors[id];
+              redrawDiagnostics();
+              for (const id of editorOrder.slice(first)) {
                 const graph = document.getElementById("outputmizarBlock" + id);
                 if (graph && graph.hasChildNodes()) {
                   graph.replaceChildren();
                   graph.style.display = "none";
                 }
-                if (view.state.field(errorPanelState) || view.state.field(errorDecorationsField).size) {
-                  view.dispatch({effects: [toggleErrorPanel.of(null), errorDecorationEffect.of([])]});
-                }
               }
             });
           }
         }),
+        referenceField,
         jumpField,
-        errorPanelState,
         errorDecorationsField,
         mizarWithIndent,
       ],
@@ -426,6 +836,7 @@ function setupMizarBlock(mizarBlock, mizarId) {
 
   window.editors[mizarId] = editor;
   editorOrder.push(mizarId);
+  const initialDoc = editor.state.doc;
 
   // ボタン系
   const editButton = mizarBlock.querySelector("button[id^='editButton']");
@@ -433,59 +844,37 @@ function setupMizarBlock(mizarBlock, mizarId) {
   const resetButton = mizarBlock.querySelector("button[id^='resetButton']");
   const graphButton = mizarBlock.querySelector("button[id^='graphButton']");
 
+  // Keep the live notice outside CodeMirror's document and its exported text.
+  const editNotice = document.createElement("div");
+  editNotice.className = "mizar-edit-notice";
+  editNotice.setAttribute("role", "status");
+  editorContainer.prepend(editNotice);
+
+  graphButton.textContent = ui("Dependencies", "依存関係");
+  compileButton.type = "button";
+  compileButton.textContent = ui("Verify to Here", "ここまで検証");
+  compileButton.style.display = "inline-block";
   editButton.addEventListener("click", () => {
     editor.dispatch({
       effects: editableCompartment.reconfigure(EditorView.editable.of(true)),
     });
     editButton.style.display = "none";
-    compileButton.style.display = "inline";
     resetButton.style.display = "inline";
+    editNotice.textContent = ui("Temporary edits. Changes are not saved to the wiki page.",
+      "一時編集です。Wiki本文には保存されません。");
   });
 
-  compileButton.addEventListener("click", () => {
-      if (mizarBlock.isRequestInProgress) {
-          return;
-      }
-      mizarBlock.isRequestInProgress = true;
+  compileButton.addEventListener("click", () => verifyThrough(mizarBlock, editorContainer.parentNode));
 
-      // Spinnerを表示 (この処理を追加)
-      const spinner = document.createElement('div');
-      spinner.className = 'loading-spinner';
-      spinner.innerHTML = 'Loading...';
-      compileButton.parentNode.insertBefore(spinner, compileButton.nextSibling);
-
-      startMizarCompilation(mizarBlock, toggleErrorPanel, mizarId).finally(() => {
-          // Spinnerを削除 (レスポンス後に削除)
-          spinner.remove();
-          mizarBlock.isRequestInProgress = false;
-      });
-  });
-
-  resetButton.addEventListener("click", async () => {
-    const initialContent = editorContainer.getAttribute("data-content");
-    const tempDiv = document.createElement("div");
-    tempDiv.innerHTML = initialContent;
-    const decodedContent = tempDiv.textContent || tempDiv.innerText || "";
-
+  resetButton.addEventListener("click", () => {
     editor.dispatch({
-      changes: { from: 0, to: editor.state.doc.length, insert: decodedContent },
-    });
-
-    editor.dispatch({
+      changes: modified.has(mizarId) ? {from: 0, to: editor.state.doc.length, insert: initialDoc} : undefined,
       effects: editableCompartment.reconfigure(EditorView.editable.of(false)),
     });
 
     editButton.style.display = "inline";
-    compileButton.style.display = "none";
     resetButton.style.display = "none";
-
-    editor.dispatch({
-      effects: toggleErrorPanel.of(null),
-    });
-    editor.dispatch({
-      effects: errorDecorationEffect.of([]),
-    });
-
+    editNotice.textContent = "";
   });
 
   graphButton.addEventListener("click", () => {
@@ -495,7 +884,7 @@ function setupMizarBlock(mizarBlock, mizarId) {
     // スピナー表示（任意）
     const spinner = document.createElement("div");
     spinner.className = "loading-spinner";
-    spinner.textContent = "Visualizing...";
+    spinner.textContent = ui("Preparing graph…", "グラフを準備中…");
     graphButton.parentNode.insertBefore(spinner, graphButton.nextSibling);
 
     startGraphVisualization(mizarBlock, mizarId)
@@ -511,33 +900,45 @@ function setupMizarBlock(mizarBlock, mizarId) {
 // 行スクロール関連
 // -----------------------------
 function scrollToLine(editor, line) {
-  const lineInfo = editor.state.doc.line(line);
-  editor.dispatch({
-    effects: EditorView.scrollIntoView(lineInfo.from, {y: "center"}),
+  toggleMizarEditor(editor.dom.closest(".mizarWrapper"), false);
+  const pos = editor.state.doc.line(line).from;
+  const effects = [];
+  foldedRanges(editor.state).between(pos, pos, (from, to) => {
+    effects.push(unfoldEffect.of({from, to}));
   });
+  effects.push(EditorView.scrollIntoView(pos, {y: "center"}));
+  editor.dispatch({effects});
+  editor.requestMeasure();
 }
 
-// -----------------------------
-// コンパイル開始
-// -----------------------------
-async function startMizarCompilation(mizarBlock, toggleErrorPanel, mizarId) {
-  const editor = editors[mizarId];
-  const content = getCombinedContentUntil(mizarBlock);
+function rangeLabel(index) {
+  const n = index + 1;
+  const count = editorOrder.length;
+  const range = n === 1 ? ui("Block 1", "第1ブロック")
+      : ui("Blocks 1–" + n, "第1～" + n + "ブロック");
+  if (n === count) return ui("Entire article (" + range + ")", "記事全体（" + range + "）");
+  return range;
+}
+
+async function verifyThrough(block, container) {
+  const index = editorOrder.indexOf(block.id.replace("mizarBlock", ""));
+  if (index < 0 || pending.has(index)) return;
+  const buttons = [block.querySelector(".compile-button")];
+  if (index === editorOrder.length - 1) buttons.push(document.getElementById("mizarVerifyAll"));
   const panel = document.createElement("div");
-  panel.className = "cm-error-panel";
-  for (const id of editorOrder.slice(0, editorOrder.indexOf(mizarId) + 1)) {
-    editors[id].dispatch({effects: errorDecorationEffect.of([])});
-  }
-  editor.dispatch({effects: toggleErrorPanel.of(panel)});
-  const current = () => editor.state.field(errorPanelState) === panel &&
-    getCombinedContentUntil(mizarBlock) === content;
-  const marks = new Map();
-  if (!window.runMizarCheck) {
-    panel.textContent = "Please refresh the plugin scripts.";
-    panel.style.backgroundColor = "#fcc";
-    return;
-  }
-  await window.runMizarCheck("view", content, panel, current, ({line, column, message}, link) => {
+  panel.className = "cm-error-panel mizar-result";
+  const previous = results.get(index);
+  if (previous) previous.panel.remove();
+  const temporary = editorOrder.slice(0, index + 1).some(id => modified.has(id));
+  const result = {panel, marks: new Map(), temporary, state: "verifying"};
+  results.set(index, result);
+  refreshArticleStatus();
+  redrawDiagnostics();
+  if (container.classList.contains("hideAllContainer")) container.append(panel);
+  else container.prepend(panel);
+  const content = getCombinedContentUntil(block);
+  const current = () => results.get(index) === result;
+  const mark = ({line, column, message}, link) => {
     const info = getEditorForGlobalLine(line);
     if (!info) return;
     const {editor: target, localLine} = info;
@@ -550,14 +951,31 @@ async function startMizarCompilation(mizarBlock, toggleErrorPanel, mizarId) {
     const row = target.state.doc.line(localLine);
     if (!row.length) return;
     const from = Math.min(row.to - 1, row.from + Math.max(0, column - 1));
-    const ranges = marks.get(target) || [];
+    const ranges = result.marks.get(target) || [];
     ranges.push(Decoration.mark({class: "error-underline", attributes: {
-      title: message + " (Ln " + line + ", Col " + column + ")"
+      title: message + ui(" (Ln " + line + ", Col " + column + ")", "（" + line + "行 " + column + "列）")
     }}).range(from, from + 1));
-    marks.set(target, ranges);
-    target.dispatch({effects: errorDecorationEffect.of(ranges.slice())});
-  });
-  editor.requestMeasure();
+    result.marks.set(target, ranges);
+  };
+  pending.add(index);
+  buttons.forEach(button => { button.disabled = true; });
+  try {
+    if (!window.runMizarCheck) {
+      panel.textContent = ui("Refresh the plugin scripts.", "ページを再読み込みしてください。");
+      panel.style.backgroundColor = "#fcc";
+      return;
+    }
+    const outcome = await window.runMizarCheck("view", content, panel, current, mark, rangeLabel(index), temporary);
+    if (outcome === "verified" || outcome === "failed") result.state = outcome;
+    if (current()) redrawDiagnostics();
+  } finally {
+    if (current()) {
+      if (result.state === "verifying") result.state = "incomplete";
+      refreshArticleStatus();
+    }
+    pending.delete(index);
+    buttons.forEach(button => { button.disabled = false; });
+  }
 }
 
 // ★ Graph 可視化処理
@@ -583,7 +1001,8 @@ function clearJump() {
   editor.dispatch({effects: jumpEffect.of(Decoration.none)});
 }
 
-function jumpToSource(node, line) {
+function jumpToSource(node, line, origin = null) {
+  hidePreview();
   const info = getEditorForGlobalLine(line);
   if (!info) return;
   clearJump();
@@ -602,9 +1021,17 @@ function jumpToSource(node, line) {
   const back = document.createElement("button");
   back.className = "mizar-jump-back";
   back.type = "button";
-  back.textContent = ui("↩ Back to graph", "↩ グラフに戻る");
+  back.textContent = origin ? ui("↩ Back to reference", "↩ 参照元に戻る")
+    : ui("↩ Back to graph", "↩ グラフに戻る");
   back.onclick = () => {
     clearJump();
+    if (origin) {
+      const source = getEditorForGlobalLine(origin);
+      if (source) scrollToLine(source.editor, source.localLine);
+      if (node.isConnected) node.focus({preventScroll:true});
+      hidePreview();
+      return;
+    }
     if (!node.isConnected) return;
     node.focus({preventScroll:true});
     node.scrollIntoView({block:"center"});
@@ -620,17 +1047,22 @@ function jumpToSource(node, line) {
   });
 }
 
-function wireGraph(out) {
+function wireGraph(out, title) {
   const svg = out.querySelector("svg");
   if (!svg) return;
   svg.setAttribute("role", "group");
-  svg.setAttribute("aria-label", ui("Mizar dependencies", "Mizar の依存関係"));
+  svg.setAttribute("aria-label", title);
   for (const node of svg.querySelectorAll("g[data-mizar-line]")) {
     const line = Number(node.dataset.mizarLine);
     if (!Number.isSafeInteger(line) || !getEditorForGlobalLine(line)) continue;
     const name = Array.from(node.querySelectorAll("text"), t => t.textContent).join(" ");
     const label = name + ui(" — Go to line " + line, " — " + line + " 行目へ移動");
-    node.querySelector("title").textContent = label;
+    const title = node.querySelector("title");
+    const item = localDeclarations.get(name);
+    if (item?.line === line) {
+      node.setAttribute("data-mizar-" + item.kind, name);
+      title?.remove();
+    } else if (title) title.textContent = label;
     node.setAttribute("aria-label", label);
     node.setAttribute("role", "link");
     node.setAttribute("tabindex", "0");
@@ -645,8 +1077,12 @@ function wireGraph(out) {
 }
 
 async function startGraphVisualization(mizarBlock, mizarId) {
+  const scope = rangeLabel(editorOrder.indexOf(mizarId));
+  const title = ui("Dependencies — " + scope, scope + "の依存関係");
   const combined = getCombinedContentUntil(mizarBlock);   // 既存関数を再利用
   const data = "content=" + encodeURIComponent(combined);
+  const out = document.getElementById("outputmizarBlock" + mizarId);
+  const unavailable = ui("Graph unavailable", "グラフを生成できませんでした。");
 
   try {
     const res = await fetch(
@@ -657,40 +1093,43 @@ async function startGraphVisualization(mizarBlock, mizarId) {
         body: data,
       }
     );
-    if (!res.ok) throw new Error("network error");
 
     // ── JSON を 1 変数で受けて衝突を回避 ──
     const json = await res.json();
-    const out  = mizarBlock.querySelector(`#outputmizarBlock${mizarId}`);
-
     if (combined !== getCombinedContentUntil(mizarBlock)) return;
     if (jump && out.contains(jump.node)) clearJump();
-    if (json.success) {
+    if (res.ok && json.success) {
       /* ▼ SVG と X ボタンをまとめて挿入 */
       out.innerHTML =
         `<div class="graph-wrapper">
-          <button class="close-graph" type="button" title="${ui("Close","閉じる")}">✖</button>
-          <small>${document.documentElement.lang.startsWith("ja")
-            ? "実線は明示的な参照、破線は登録から推定した依存関係です。"
-            : "Solid arrows show explicit references. Dashed arrows show dependencies inferred from registrations."}<br>${ui("Select a local node to jump to its source.", "記事内のノードを選ぶと該当行に移動します。")}</small>
+          <strong class="mizar-graph-scope">${title}</strong>
+          <button class="close-graph" type="button" title="${ui("Close","閉じる")}" aria-label="${ui("Close graph","グラフを閉じる")}">✖</button>
+          <small>${ui("Solid arrows show explicit references. Dashed arrows show dependencies inferred from registrations.",
+            "実線は明示的な参照、破線は登録から推定した依存関係です。")}<br>${ui("Select a local node to jump to its source.", "記事内のノードを選ぶと該当行に移動します。")}</small>
           ${json.data.svg}
         </div>`;
       out.style.display = 'block';
 
-      wireGraph(out);
+      wireGraph(out, title);
       out.querySelector('.close-graph').addEventListener('click', () => {
         if (jump && out.contains(jump.node)) clearJump();
         out.innerHTML = '';
         out.style.display = 'none';
       });
     } else {
-      out.textContent = json.message || "Graph unavailable";
+      const info = json.data && (json.data.limit || json.data);
+      const message = window.mizarLimitMessage && window.mizarLimitMessage(info);
+      out.textContent = message || window.mizarServerMessage?.(json.message, unavailable) || unavailable;
       out.style.display = 'block';
     }
 
   } catch (e) {
     console.error(e);
-    alert("Graph generation failed: " + e.message);
+    if (combined !== getCombinedContentUntil(mizarBlock)) return;
+    out.textContent = unavailable + " " + (e instanceof SyntaxError
+      ? ui("Invalid server response.", "サーバーからの応答を読み取れません。")
+      : ui("Please retry.", "再実行してください。"));
+    out.style.display = "block";
   }
 }
 
@@ -713,6 +1152,59 @@ function getCombinedContentUntil(mizarBlock) {
 // -----------------------------
 // ファイル作成関連
 // -----------------------------
+function addZipDownload(toolbar) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.id = "mizarDownloadZip";
+  const label = ui("Download ZIP", "一括ダウンロード");
+  button.textContent = label;
+  button.title = ui("Download the full article (.miz), including current edits, and any vocabulary files (.voc) saved on this page",
+    "一時的な編集を含む記事全文（.miz）と、このページに保存した語彙（.voc）をZIPでダウンロード");
+  const error = document.createElement("div");
+  error.className = "mizar-zip-error";
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  toolbar.append(button, error);
+
+  button.addEventListener("click", async () => {
+    error.hidden = true;
+    button.disabled = true;
+    button.textContent = ui("Preparing ZIP…", "ZIP作成中…");
+    let message = ui("ZIP download failed. Please retry.", "ZIPをダウンロードできませんでした。再度お試しください。");
+    try {
+      const body = new URLSearchParams({
+        id: JSINFO.id, version: toolbar.dataset.mizarVersion, sectok: toolbar.dataset.mizarToken,
+        content: collectMizarContents()
+      });
+      const response = await fetch(DOKU_BASE + "lib/exe/ajax.php?call=mizar_download_zip", {
+        method: "POST", body
+      });
+      const type = response.headers.get("Content-Type") || "";
+      if (type.startsWith("application/json")) {
+        const data = await response.json();
+        message = window.mizarServerMessage?.(data.message, message) || message;
+      }
+      const name = /filename="([a-z0-9_]+\.zip)"/i.exec(response.headers.get("Content-Disposition") || "");
+      if (!response.ok || !type.startsWith("application/zip") || !name) throw new Error();
+      const blob = await response.blob();
+      if (!blob.size) throw new Error();
+      const link = document.createElement("a");
+      link.download = name[1];
+      link.href = URL.createObjectURL(blob);
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    } catch {
+      error.textContent = message;
+      error.hidden = false;
+    } finally {
+      button.textContent = label;
+      button.disabled = false;
+    }
+  });
+}
+
 window.createMizarFile = async function (filename) {
   const combinedContent = collectMizarContents();
   if (!combinedContent) {
@@ -758,6 +1250,7 @@ window.createMizarFile = async function (filename) {
           "</pre>"
       );
       contentWindow.document.title = filename;
+      contentWindow.document.documentElement.lang = document.documentElement.lang || "en";
 
       const downloadLink = contentWindow.document.createElement("a");
       downloadLink.href = url;

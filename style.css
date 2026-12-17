@@ -2,11 +2,130 @@
 /* SPDX-FileCopyrightText: 2024-2025 Yamada, M. */
 /* DokuWiki Plugin Mizar Verifiable Docs (Styles) */
 
-/* Hide All ボタンのコンテナ */
+/* Keep verification and its status together above the article controls. */
 .hideAllContainer {
     border: none;
     padding: 5px;
     margin-bottom: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+}
+.hideAllContainer > #mizarVerifyAll,
+.hideAllContainer > #mizarArticleStatus {
+    order: -1;
+}
+.hideAllContainer > #mizarArticleStatus {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: max-content;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+}
+/* A full-width flex item starts a new row even when proof buttons are hidden. */
+.hideAllContainer::before {
+    content: "";
+    flex: 0 0 100%;
+    height: 0;
+}
+/* Keep the template's negative TOC margin from overlapping the Mizar toolbar. */
+.dokuwiki .hideAllContainer + #dw__toc {
+    margin-top: 0;
+}
+.hideAllContainer > .mizar-result,
+.hideAllContainer > .mizar-zip-error {
+    flex: 0 0 100%;
+    min-width: 0;
+    box-sizing: border-box;
+}
+.hideAllContainer > .mizar-zip-error {
+    padding: 6px 10px;
+    color: #822;
+    background: #fee;
+    overflow-wrap: anywhere;
+}
+.hideAllContainer > button.mizar-proof-button {
+    font: inherit;
+    max-width: 100%;
+    white-space: normal;
+}
+.hideAllContainer > button.mizar-proof-button[hidden] {
+    display: none;
+}
+/* On narrow screens, leave more space for the longer proof label. */
+@media (max-width: 40rem) {
+    .hideAllContainer > button:not(#mizarVerifyAll) {
+        flex: 1 1 41%;
+        min-width: 0;
+        align-self: stretch;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        text-wrap: balance;
+    }
+    .hideAllContainer > button.mizar-proof-button:not(#mizarVerifyAll),
+    .hideAllContainer > button.reset-all-button:not(#mizarVerifyAll) {
+        flex-basis: 55%;
+    }
+}
+
+/* Article status stays visible when the toolbar scrolls out of view. */
+.mizar-status {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: .42em;
+    padding: .22em .65em;
+    box-sizing: border-box;
+    border-radius: 1em;
+    background: #eef1f4;
+    color: #435363;
+    font-family: inherit;
+    font-weight: 600;
+    font-size: .92em;
+    line-height: 1.45;
+}
+.mizar-status::before {
+    content: "";
+    flex: 0 0 .56em;
+    height: .56em;
+    border-radius: 50%;
+    background: currentColor;
+}
+.mizar-status[data-state="verifying"] { color: #075985; background: #e0f2fe; }
+.mizar-status[data-state="verified"] { color: #146239; background: #dcfce7; }
+.mizar-status[data-state="failed"] { color: #922821; background: #fee2e2; }
+.mizar-status[data-state="modified"],
+.mizar-status[data-state="incomplete"] { color: #864004; background: #fff1cf; }
+.mizar-floating-status {
+    position: fixed;
+    top: .6rem;
+    right: .8rem;
+    z-index: 950;
+    max-width: 92vw;
+    pointer-events: none;
+    box-shadow: 0 1px 5px #132f4433;
+    border: 1px solid #fff;
+}
+.mizar-floating-status[hidden] { display: none; }
+@media print {
+    .mizar-floating-status { display: none; }
+}
+.mizar-temporary {
+    display: inline-block;
+    font-weight: bold;
+    background: #fff1cf;
+    color: #773700;
+    border-radius: 3px;
+    padding: 0 .42em;
+    margin-right: .25em;
+}
+.mizar-elapsed {
+    display: inline-block;
+    margin-left: .5em;
+    font-size: .95em;
+    font-variant-numeric: tabular-nums;
+    color: #30495c;
 }
 
 /* 他のスタイル（ユーザーが提供したもの） */
@@ -14,6 +133,7 @@
 .edit-button,
 .copy-button,
 .hide-all-button,
+#mizarDownloadZip,
 .reset-all-button,
 .hide-button,
 .graph-button
@@ -22,7 +142,6 @@
 }
 
 .clear-button,
-.compile-button,
 .reset-button,
 .show-button
 {
@@ -53,6 +172,24 @@
 
 .graph-wrapper {
   position: relative;
+}
+.mizarWrapper .graph-wrapper {
+  white-space: normal;
+}
+.mizar-graph-scope {
+  display: block;
+  margin: 0 32px 6px 0;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+@media (max-width: 480px) {
+  .mizar-graph-scope {
+    font-size: 0.9375em;
+  }
+}
+.mizarWrapper .graph-wrapper .close-graph {
+  padding: 0;
+  text-align: center;
 }
 
 /* 右上に浮かせる小さな ✖ ボタン */
@@ -233,4 +370,136 @@ body button.mizar-jump-back:active {
 body button.mizar-jump-back:focus-visible {
     outline: 3px solid #075985;
     outline-offset: 2px;
+}
+
+/* Verification controls remain available in read-only and collapsed views. */
+.mizarWrapper.mizar-collapsed .editor-container,
+.mizarWrapper.mizar-collapsed .copy-button,
+.mizarWrapper.mizar-collapsed .edit-button,
+.mizarWrapper.mizar-collapsed .reset-button {
+    display: none !important;
+}
+.mizarWrapper .mizar-edit-notice:not(:empty) {
+    margin: .35em 0;
+    padding: .35em .65em;
+    border-left: 3px solid #075985;
+    background: #eaf5fb;
+    color: #143e55;
+    font-size: .95em;
+    line-height: 1.5;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.mizarWrapper button.compile-button,
+button#mizarVerifyAll {
+    background: #075985 !important;
+    color: #fff !important;
+    text-shadow: none !important;
+    border: 1px solid #075985;
+    border-radius: 3px;
+    font: inherit;
+    font-weight: 600;
+    padding: .2em .65em;
+    cursor: pointer;
+}
+.mizarWrapper button.compile-button:hover,
+button#mizarVerifyAll:hover {
+    background: #0c4a6e !important;
+}
+.mizarWrapper button.compile-button:disabled,
+button#mizarVerifyAll:disabled {
+    background: #475569 !important;
+    cursor: progress;
+}
+.mizarWrapper .mizar-result, .hideAllContainer .mizar-result, #compileResult:not(:empty) {
+    margin: .45em 0;
+    padding: .5em .8em;
+    border-radius: 4px;
+    font-family: inherit;
+    color: #142e40;
+    line-height: 1.5;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.mizar-diagnostics .error-link {
+    text-decoration: underline;
+    color: #003e70;
+}
+.mizar-log > summary {
+    cursor: pointer;
+    width: fit-content;
+    font-size: .95em;
+}
+.mizar-log pre {
+    white-space: pre-wrap;
+    overflow: auto;
+    max-height: 16em;
+    margin: .25em 0;
+    color: #172e41;
+    background: #fff;
+    font-size: .9em;
+    padding: .5em;
+}
+
+/* Local references, shared by read-only and editable CodeMirror views. */
+.mizarWrapper .cm-content .mizar-local-ref {
+    color: #075985;
+    text-decoration: underline dotted;
+    text-underline-offset: .19em;
+    cursor: pointer;
+}
+.mizarWrapper .cm-content[contenteditable="true"] .mizar-local-ref { cursor: text; }
+.mizarWrapper .mizar-local-ref:is(:hover,:focus-visible) {
+    background: #def3ff;
+    outline: 1px solid #99c9e5;
+}
+#mizar-theorem-preview {
+    position: fixed;
+    z-index: 10010;
+    box-sizing: border-box;
+    top: 0;
+    left: 0;
+    width: max-content;
+    max-width: 38rem;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border: 1px solid #93bacc;
+    border-radius: 8px;
+    box-shadow: 0 4px 18px rgba(18,53,79,.18);
+    background: #fff;
+    color: #132f44;
+    font: 15px/1.45 system-ui, sans-serif;
+}
+/* DokuWiki processes CSS with LESS, which evaluates min() at compile time. */
+@media (max-width: 40rem) {
+    #mizar-theorem-preview { max-width: 94vw; }
+}
+#mizar-theorem-preview > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1.5em;
+    padding: .48em .85em;
+    background: #eaf5fb;
+    color: #075985;
+}
+#mizar-theorem-preview strong { overflow-wrap: anywhere; }
+#mizar-theorem-preview span { white-space: nowrap; font-size: .88em; }
+#mizar-theorem-preview pre {
+    margin: 0;
+    padding: .65em .85em;
+    border: 0;
+    background: #fff;
+    color: inherit;
+    font: 15px/1.45 Consolas, "Liberation Mono", monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    box-shadow: none;
+}
+#mizar-theorem-preview small {
+    display: block;
+    border-top: 1px solid #e1e8ed;
+    padding: .4em 1em;
+    color: #485f70;
+    font-size: .86em;
 }
