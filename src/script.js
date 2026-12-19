@@ -2,6 +2,10 @@
 // SPDX-FileCopyrightText: 2024-2025 Yamada, M.
 // DokuWiki Plugin Mizar Verifiable Docs (View Screen Script)
 
+import { installProofLinks } from "./proof-links.js";
+import { installProofStatus } from "./proof-status.js";
+import { installMeadowLab } from "./meadow-lab.js";
+
 // 必要なモジュールをインポート
 import { EditorState, Compartment, StateEffect, StateField, RangeSetBuilder } from "@codemirror/state";
 import { EditorView, lineNumbers, Decoration, ViewPlugin, keymap } from "@codemirror/view";
@@ -600,6 +604,11 @@ document.addEventListener(
       proofButton("mizarExpandProofs", ui("Expand All Proofs", "証明をすべて展開する"), "expand", unfoldEffect)
     );
     installArticleStatus(verifyAll);
+    if (!toolbar.dataset.mizarLegacyLinks) {
+      clearFormula = installProofLinks(editorOrder, editors, ui, highlightFormula);
+      proofStatus = installProofStatus(toolbar, editorOrder, editors, modified, ui);
+      installMeadowLab(editorOrder, editors);
+    }
     refreshProofControls();
     if (Number(toolbar.dataset.mizarVersion) > 0 && window.JSINFO?.ACT === "show") {
       addZipDownload(toolbar);
@@ -655,6 +664,7 @@ document.addEventListener(
 const results = new Map();
 const pending = new Set();
 const modified = new Set();
+let proofStatus, clearFormula;
 
 // Only a check through the last block covers the whole article. Partial
 // checks retain their own scoped panels, even during a full verification.
@@ -718,6 +728,7 @@ function redrawDiagnostics() {
 }
 
 function invalidateFrom(first) {
+  proofStatus?.invalidate(first);
   for (const [index, result] of results) {
     if (index < first) continue;
     result.panel.remove();
@@ -814,6 +825,7 @@ function setupMizarBlock(mizarBlock, mizarId) {
             queueMicrotask(() => {
               adjustLineNumbersForAllEditors();
               clearJump();
+              clearFormula?.();
               redrawDiagnostics();
               for (const id of editorOrder.slice(first)) {
                 const graph = document.getElementById("outputmizarBlock" + id);
@@ -827,6 +839,7 @@ function setupMizarBlock(mizarBlock, mizarId) {
         }),
         referenceField,
         jumpField,
+        formulaField,
         errorDecorationsField,
         mizarWithIndent,
       ],
@@ -899,10 +912,9 @@ function setupMizarBlock(mizarBlock, mizarId) {
 // -----------------------------
 // 行スクロール関連
 // -----------------------------
-function scrollToLine(editor, line) {
+function scrollToLine(editor, line, effects = []) {
   toggleMizarEditor(editor.dom.closest(".mizarWrapper"), false);
   const pos = editor.state.doc.line(line).from;
-  const effects = [];
   foldedRanges(editor.state).between(pos, pos, (from, to) => {
     effects.push(unfoldEffect.of({from, to}));
   });
@@ -938,10 +950,12 @@ async function verifyThrough(block, container) {
   else container.prepend(panel);
   const content = getCombinedContentUntil(block);
   const current = () => results.get(index) === result;
+  const proofJob = proofStatus?.start(index, panel);
   const mark = ({line, column, message}, link) => {
     const info = getEditorForGlobalLine(line);
     if (!info) return;
     const {editor: target, localLine} = info;
+    proofStatus?.mark(proofJob, target, Number(line));
     link.href = "#";
     link.className = "error-link";
     link.onclick = event => {
@@ -971,6 +985,7 @@ async function verifyThrough(block, container) {
   } finally {
     if (current()) {
       if (result.state === "verifying") result.state = "incomplete";
+      proofStatus?.complete(proofJob, result.state);
       refreshArticleStatus();
     }
     pending.delete(index);
@@ -980,18 +995,35 @@ async function verifyThrough(block, container) {
 
 // ★ Graph 可視化処理
 //-----------------------------
-const jumpEffect = StateEffect.define();
-const jumpField = StateField.define({
-  create: () => Decoration.none,
-  update(value, tr) {
-    if (tr.docChanged) return Decoration.none;
-    for (const effect of tr.effects) {
-      if (effect.is(jumpEffect)) return effect.value;
-    }
-    return value;
-  },
-  provide: field => EditorView.decorations.from(field)
-});
+// Each navigation level owns its decoration. Following a definition and
+// returning to its reference leaves the original formula target highlighted.
+function lineHighlight() {
+  const effect = StateEffect.define();
+  const field = StateField.define({
+    create: () => Decoration.none,
+    update(value, tr) {
+      if (tr.docChanged) return Decoration.none;
+      for (const change of tr.effects) {
+        if (change.is(effect)) return change.value;
+      }
+      return value;
+    },
+    provide: field => EditorView.decorations.from(field)
+  });
+  return [effect, field];
+}
+const [jumpEffect, jumpField] = lineHighlight();
+const [formulaEffect, formulaField] = lineHighlight();
+
+function highlightFormula(editor, row) {
+  if (!row) {
+    editor.dispatch({effects: formulaEffect.of(Decoration.none)});
+    return;
+  }
+  const mark = Decoration.line({class: "mizar-proof-target"}).range(row.from);
+  scrollToLine(editor, row.number, [formulaEffect.of(Decoration.set([mark]))]);
+}
+
 let jump = null;
 function clearJump() {
   if (!jump) return;

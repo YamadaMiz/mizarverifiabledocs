@@ -503,3 +503,291 @@ button#mizarVerifyAll:disabled {
     color: #485f70;
     font-size: .86em;
 }
+
+/* Formula navigation, theorem status, and the Meadow exercise */
+.dokuwiki a[href^="#mizar-"] {
+    color: #075985 !important;
+    text-decoration: none;
+    cursor: pointer;
+    border-radius: .16em;
+}
+.dokuwiki a[href^="#mizar-"] .mjx-mover,
+.dokuwiki a[href^="#mizar-"] mjx-mover {
+    border-radius: .16em;
+    background: #e5f4fc;
+    box-shadow: 0 0 0 .11em #e5f4fc;
+}
+.dokuwiki a[href^="#mizar-"]:hover,
+.dokuwiki a[href^="#mizar-"]:focus,
+.dokuwiki a[href^="#mizar-"]:hover .mjx-mover,
+.dokuwiki a[href^="#mizar-"]:focus .mjx-mover {
+    color: #073952 !important;
+    background: #cbeafb;
+    outline: 2px solid #075985;
+    outline-offset: 2px;
+}
+.mizarWrapper .cm-line.mizar-proof-target {
+    background: #fff2b3 !important;
+    box-shadow: inset 4px 0 #bc7200;
+}
+body button.mizar-proof-return, body .mizar-proof-message {
+    position: fixed;
+    z-index: 999;
+    bottom: 1.5rem;
+    right: 1.5rem;
+    max-width: calc(100vw - 3rem);
+    padding: .65em 1em;
+    appearance: none;
+    color: white !important;
+    text-shadow: none !important;
+    font-weight: 600;
+    line-height: 1.5;
+    border: 2px solid white;
+    border-radius: .45em;
+    box-shadow: 0 2px 12px rgba(0,0,0,.18);
+}
+body button.mizar-proof-return {
+    background: #075985 !important;
+    cursor: pointer;
+}
+body button.mizar-proof-return span {
+    margin-right: .7em;
+    padding-right: .7em;
+    border-right: 1px solid #a4cde2;
+}
+body button.mizar-proof-return:hover { background: #0c4a6e !important; }
+body button.mizar-proof-return:focus-visible { outline: 3px solid #075985; outline-offset: 2px; }
+body .mizar-proof-message { background: #793510; }
+body > button.mizar-proof-return:has(~ button.mizar-jump-back),
+body > button.mizar-jump-back:has(~ button.mizar-proof-return) { display: none; }
+@media (max-width: 380px) {
+    .dokuwiki .MJXc-display:has(a[href^="#mizar-"]) { font-size: 3.80vw; }
+}
+
+/* Small inline equality targets stay within the original math spacing. */
+.dokuwiki .mjx-chtml a[href^="#mizar-"] > .mjx-mo,
+.dokuwiki mjx-container a[href^="#mizar-"] > mjx-mo {
+    border-radius: .12em;
+    background: #e5f4fc;
+    box-shadow: 0 0 0 .06em #e5f4fc;
+}
+.dokuwiki .mjx-chtml a[href^="#mizar-"]:hover > .mjx-mo { background: #bde6fb; }
+
+/* Keep the label in the normal text flow on narrow screens. */
+.dokuwiki .plugin_wrap.wrap_box .mizar-proof-status {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: .05em;
+    margin-inline-start: .75em;
+    padding: .13em .65em;
+    border: 1px solid #cbd5e1;
+    border-radius: 1em;
+    gap: .4em;
+    color: #475569;
+    background: #f8fafc;
+    font-family: inherit;
+    font-size: .88em;
+    line-height: 1.4;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.dokuwiki .plugin_wrap.wrap_box .mizar-proof-status::before {
+    content: "";
+    width: .56em;
+    height: .56em;
+    border-radius: 50%;
+    background: currentColor;
+}
+.dokuwiki .plugin_wrap.wrap_box .mizar-proof-status[data-state="verified"] {
+    color: #10603b;
+    background: #dcfce7;
+    border-color: #a7e2bf;
+}
+.dokuwiki .plugin_wrap.wrap_box .mizar-proof-status[data-state="failed"] {
+    color: #991b1b;
+    background: #fee2e2;
+    border-color: #f7b9b9;
+}
+.dokuwiki .plugin_wrap.wrap_box .mizar-proof-status[data-state="modified"],
+.dokuwiki .plugin_wrap.wrap_box .mizar-proof-status[data-state="incomplete"] {
+    color: #85400b;
+    background: #fff1cf;
+    border-color: #f5ce89;
+}
+.dokuwiki .plugin_wrap.wrap_box .mizar-proof-status[data-state="verifying"] {
+    color: #075985;
+    background: #e0f2fe;
+    border-color: #a7d8ef;
+}
+
+/* Two-element model. All controls and results are scoped to this exercise. */
+.dokuwiki .mf2-lab {
+    margin: 1.3em 0 1.7em;
+    padding: 1.1em 1.3em;
+    border: 1px solid #b9d5dc;
+    border-top: 3px solid #12677c;
+    border-radius: 12px;
+    background: #fff;
+    color: #1a303b;
+    font-size: 1em;
+    line-height: 1.65;
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
+
+}
+.mf2-lab [hidden] { display: none !important; }
+.mf2-lab .mf2-top, .mf2-lab .mf2-controls, .mf2-lab .mf2-formal-row, .mf2-lab .mf2-headline {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .4em 1em;
+}
+.mf2-lab .mf2-top, .mf2-lab .mf2-headline { justify-content: space-between; }
+.mf2-lab .mf2-tag { font-weight: bold; color: #096078; font-size: .93em; }
+.mf2-lab .mf2-title { font-size: 1.22em; font-weight: bold; line-height: 1.5; margin: .25em 0; }
+.mf2-lab .mf2-intro { color: #3e5158; }
+.mf2-lab .mf2-controls { margin: 1.1em 0; gap: .8em 1.1em; }
+.dokuwiki .mf2-lab label { margin: 0; padding: 0; display: inline-flex; align-items: center; gap: .45em; cursor: pointer; }
+.dokuwiki .mf2-lab input.mf2-check { height: 1.2em; width: 1.2em; accent-color: #096178; margin: 0; cursor: pointer; }
+.dokuwiki .mf2-lab select.mf2-value {
+    height: 2.4em;
+    min-width: 3.35em;
+    width: auto;
+    padding: .15em .22em .15em .52em;
+    margin: 0;
+    color: #133e55;
+    font: inherit;
+    font-weight: bold;
+    cursor: pointer;
+    background-color: white;
+    border: 1px solid #90adb9;
+    border-radius: .4em;
+}
+.mf2-lab .mf2-math { font-family: 'Cambria Math', 'Times New Roman', serif; font-size: 1.16em; line-height: 1.4; }
+.mf2-lab .mf2-map { white-space: nowrap; }
+.dokuwiki .mf2-lab button {
+    box-sizing: border-box;
+    appearance: none;
+    background: #075a75;
+    color: #fff;
+    font: inherit;
+    font-weight: 600;
+    line-height: 1.4;
+    padding: .47em 1em;
+    margin: 0;
+    border: 1px solid transparent;
+    border-radius: .42em;
+    box-shadow: none;
+    text-shadow: none;
+    cursor: pointer;
+}
+.dokuwiki .mf2-lab button.mf2-try { margin-inline-start: auto; }
+.dokuwiki .mf2-lab button:hover { background: #0c455d; }
+.dokuwiki .mf2-lab button:disabled { cursor: wait; opacity: .65; }
+.dokuwiki .mf2-lab button.mf2-reset {
+    background: transparent;
+    padding: .3em .2em;
+    color: #37566a;
+    font-size: .92em;
+    font-weight: 400;
+    text-decoration: underline;
+    text-underline-offset: .23em;
+}
+.dokuwiki .mf2-lab button.mf2-reset:hover { color: #075075; }
+.dokuwiki .mf2-lab :focus-visible { outline: 2px solid #075985; outline-offset: 3px; }
+.mf2-lab .mf2-result {
+    border-radius: .55em;
+    padding: .8em 1em;
+    color: #173e39;
+    background: #eaf7f2;
+}
+.mf2-lab .mf2-result[data-outcome="counterexample"] { background: #fff5db; color: #66390a; }
+.mf2-lab .mf2-result[data-outcome="excluded"] { background: #f3f4f6; color: #3b4554; }
+.mf2-lab .mf2-verdict { font-size: 1.05em; }
+.mf2-lab .mf2-count { font-size: .92em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mf2-lab .mf2-reason { margin: .38em 0 .15em; }
+.mf2-lab .mf2-steps { margin-bottom: .15em; }
+.dokuwiki .mf2-lab a.mf2-jump { display: inline-block; margin: .1em 0; font-size: .95em; text-decoration: underline; text-underline-offset: .25em; }
+.mf2-lab .mf2-formal { border-top: 1px solid #e6d2a8; margin-top: .65em; padding-top: .85em; }
+.mf2-lab .mf2-formal-row { margin-bottom: .65em; }
+.mf2-lab .mf2-receipt { padding: .65em .75em; color: #1b3440; margin-bottom: .75em; border-radius: .4em; }
+.mf2-lab .mf2-receipt pre { max-width: 100%; overflow: auto; }
+.mf2-lab summary { display: list-item; list-style: revert; color: #07536b; font-weight: 600; cursor: pointer; }
+.mf2-lab .mf2-checks { margin-top: 1em; }
+.mf2-lab .mf2-note, .mf2-lab .mf2-foot { color: #4c606d; font-size: .92em; }
+.mf2-lab .mf2-foot, .mf2-lab .mf2-checks .mf2-note { margin-top: .5em; }
+.dokuwiki .mf2-lab .mf2-list { list-style: none; margin: .55em 0; padding: 0; }
+.dokuwiki .mf2-lab .mf2-law {
+    margin: 0;
+    padding: .55em .2em;
+    color: #253d4b;
+    border-top: 1px solid #dce7eb;
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    align-items: baseline;
+    gap: .05em .5em;
+}
+.mf2-lab .mf2-law-name { font-weight: 600; }
+.mf2-lab .mf2-pass { color: #08614a; font-weight: bold; }
+.mf2-lab [data-pass="false"] .mf2-pass, .mf2-lab .mf2-witness { color: #983512; }
+.mf2-lab .mf2-omit { font-weight: 400; color: #5d5345; padding-left: .8em; }
+.mf2-lab .mf2-law .mf2-math, .mf2-lab .mf2-witness { grid-column: 1 / -1; }
+.mf2-lab .mf2-witness { font-size: .94em; }
+.dokuwiki .mf2-lab pre.mf2-code {
+    white-space: pre;
+    padding: .5em 0;
+    margin: .7em 0 0;
+    overflow: auto;
+    max-height: 45vh;
+    background: #fff;
+    color: #213243;
+    border: 1px solid #ddded9;
+    border-radius: .35em;
+    font-size: .93em;
+    line-height: 1.6;
+}
+.mf2-lab .mf2-line::before {
+    display: inline-block;
+    width: 3.2em;
+    text-align: right;
+    padding-right: .8em;
+    margin-right: .8em;
+    border-right: 1px solid #d6e0e8;
+    color: #556675;
+    content: attr(data-number);
+    user-select: none;
+}
+.mf2-lab .mf2-mark { background: #ffef9f; }
+@media (max-width: 710px) {
+    .mf2-lab .mf2-assume { flex-basis: 100%; }
+    .mf2-lab .mf2-controls { gap: .7em 1.4em; }
+}
+@media (max-width: 510px) {
+    .dokuwiki .mf2-lab button.mf2-try { width: 100%; }
+    .mf2-lab .mf2-controls { gap: .6em .95em; justify-content: center; }
+    .mf2-lab .mf2-headline { gap: .15em .8em; }
+}
+@media (max-width: 480px) {
+    .dokuwiki .mf2-lab { padding: .8em .85em; }
+    .mf2-lab .mf2-result { padding: .75em; }
+}
+
+.dokuwiki .mf2-lab details { margin: 0; }
+.dokuwiki .mf2-lab details.mf2-checks { margin: .85em 0 .3em; }
+.dokuwiki .mf2-lab summary { margin: 0; padding: .15em 0; }
+.mf2-lab .mf2-nav { display: flex; gap: .4em; flex-wrap: wrap; margin: .7em 0; }
+.dokuwiki .mf2-lab button.mf2-go {
+    background: #fff;
+    color: #194c60;
+    border: 1px solid #b0cad5;
+    padding: .35em .7em;
+    font-size: .94em;
+}
+.dokuwiki .mf2-lab button.mf2-go:hover { background: #e0f3f7; }
+.dokuwiki .mf2-lab button.mf2-go[aria-pressed="true"] { background: #075a75; color: #fff; border-color: #075a75; }
+@media (max-width: 480px) {
+    .mf2-lab .mf2-title { font-size: 1.07em; }
+    .mf2-lab .mf2-formal-row { gap: .35em; }
+    .mf2-lab .mf2-live .mf2-headline { display: block; }
+    .mf2-lab .mf2-count { display: block; margin-top: .25em; }
+}

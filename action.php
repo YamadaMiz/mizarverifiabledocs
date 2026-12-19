@@ -31,8 +31,11 @@ class action_plugin_mizarverifiabledocs extends ActionPlugin
             $version = $revision ?: (int)($INFO['lastmod'] ?? 0);
             // Match the date and time in DokuWiki's revision history.
             $revisionAttr = $revision > 0 ? ' data-mizar-revision-date="' . hsc(dformat($revision)) . '"' : '';
+            // Allow a reversible upgrade from the standalone preview without double binding.
+            $legacyLinks = is_file(DOKU_PLUGIN . 'mizarprooflinks/script.js') && !plugin_isdisabled('mizarprooflinks')
+                ? ' data-mizar-legacy-links="1"' : '';
             $buttonHtml = '<div class="hideAllContainer" data-mizar-version="' . $version
-                        . '"' . $revisionAttr . ' data-mizar-token="' . hsc(getSecurityToken()) . '">'
+                        . '"' . $revisionAttr . $legacyLinks . ' data-mizar-token="' . hsc(getSecurityToken()) . '">'
                         . '<button id="hideAllButton" class="hide-all-button">Hide All</button>'
                         . '<button id="showAllButton" class="hide-all-button" style="display:none;">Show All</button>'
                         . '<button id="resetAllButton" class="reset-all-button">Reset All</button>'

@@ -4,7 +4,25 @@ Embed Mizar article blocks in wiki pages so users can edit and verify mathematic
 Provides syntax highlighting, error reporting, proof checking, cross-references, and dependency
 visualization for dynamically verifiable documentation of mathematics.
 
-All documentation for this plugin can be found at:
+## 0.2.7-rc1
+
+The plugin now includes the features of Mizar Proof Links 0.4.0 preview
+(Mizar Proof Links contributors, GPL-2.0-or-later). Disable the separate
+`mizarprooflinks` plugin during migration. If enabled, it takes precedence.
+
+- MathJax links such as `\href{#mizar-InvZero-A2}{=}` open the matching line.
+- Theorem, lemma and corollary boxes from Wrap display the result for their
+  associated Mizar code. The verifier checks the formal code only.
+- A two-element example appears on pages matching the Meadow definitions and
+  InvZero proof. Its separate counterexample never changes article results.
+
+See [README-ja.txt](README-ja.txt) for markup, testing and rollback instructions.
+Release ZIPs include the compiled assets. From a Git checkout, use `npm ci`
+and `npm run build` to rebuild after modifying `src/`. Include the corresponding
+`dist/` files in the same commit. To make a plugin ZIP from a committed revision,
+run `git archive --format=zip --prefix=mizarverifiabledocs/ -o ../mizarverifiabledocs.zip HEAD`.
+
+Plugin documentation
 https://www.dokuwiki.org/plugin:mizarverifiabledocs
 
 Compatibility:
