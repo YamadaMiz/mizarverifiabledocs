@@ -2,6 +2,6 @@ base   mizarverifiabledocs
 author Yamada, M.
 email  yamadam@mizar.work
 date   2026-12-19
-name   Mizar Verifiable Docs (0.2.7-rc1)
+name   Mizar Verifiable Docs (0.2.7)
 desc   Provides dynamically verifiable documentation of mathematics using Mizar
 url    https://www.dokuwiki.org/plugin:mizarverifiabledocs

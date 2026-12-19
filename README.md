@@ -4,7 +4,7 @@ Embed Mizar article blocks in wiki pages so users can edit and verify mathematic
 Provides syntax highlighting, error reporting, proof checking, cross-references, and dependency
 visualization for dynamically verifiable documentation of mathematics.
 
-## 0.2.7-rc1
+## 0.2.7
 
 The plugin now includes the features of Mizar Proof Links 0.4.0 preview
 (Mizar Proof Links contributors, GPL-2.0-or-later). Disable the separate
